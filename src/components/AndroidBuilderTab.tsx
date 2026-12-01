@@ -85,9 +85,9 @@ export const AndroidBuilderTab: React.FC<AndroidBuilderTabProps> = ({
                 <span>
                   Baixe o <span className="font-mono text-xs">.apk</span> no seu Android, instale,
                   faça login na Kwanzabet pelo navegador interno do app e toque em{' '}
-                  <strong className="text-slate-100">Calibrar Faixa</strong> +{' '}
-                  <strong className="text-slate-100">Testar Leitura</strong> (padrão interno
-                  calibrado em topo 4%, altura 7%, leitura a cada 1 segundo).
+                  <strong className="text-slate-100">Iniciar Aposta</strong> para carregar o print
+                  das 100–200 jogadas e marcar os novos números diretamente na mesa (com{' '}
+                  <span className="font-mono text-xs">OCR OFF</span> por padrão para evitar leituras falsas).
                 </span>
               </li>
             </ol>

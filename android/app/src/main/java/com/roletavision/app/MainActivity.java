@@ -102,7 +102,7 @@ public class MainActivity extends BridgeActivity {
     private GameHistoryDb historyDb;
 
     private boolean browserVisible = false;
-    private boolean autoScanEnabled = true;
+    private boolean autoScanEnabled = false;
     private boolean isScanningFrame = false;
     private boolean hasLoadedInitialUrl = false;
     private boolean isSyncingCalibSliders = false;
@@ -353,7 +353,7 @@ public class MainActivity extends BridgeActivity {
         Button btnGo = createBarButton("Ir", "#0B0F17", "#D4AF37");
         btnGo.setOnClickListener(v -> navigateBrowser(etUrl.getText().toString()));
 
-        btnScanToggle = createBarButton("OCR ON", "#0B0F17", "#10B981");
+        btnScanToggle = createBarButton("OCR OFF", "#94A3B8", "#334155");
         btnScanToggle.setOnClickListener(v -> setAutoScanEnabled(!autoScanEnabled));
 
         Button btnCalib = createBarButton("Mira", "#F1F5F9", "#1E293B");

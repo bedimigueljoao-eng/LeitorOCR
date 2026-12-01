@@ -12,7 +12,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-app.use(express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -59,10 +59,12 @@ app.post('/api/analyze-screenshot', async (req, res) => {
           },
           {
             text:
-              'Analise esta captura de tela de roleta online (ex: Creedroomz / Kwanzabet). ' +
-              'Leia a faixa horizontal de resultados recentes no topo da mesa, exatamente da ESQUERDA (mais recente) para a DIREITA (mais antigo). ' +
-              'Extraia apenas números válidos de roleta europeia (0 a 36). ' +
-              'Extraia também o saldo visível em AOA (se houver), o status do botão Aurum (ON/OFF se visível) e o identificador do provedor/mesa.',
+              'Analise esta captura de tela de Roleta Europeia online (ex: Creedroomz, Evolution, Pragmatic Play, Kwanzabet). ' +
+              'A imagem pode mostrar: (A) um painel/grelha de histórico completo com 50, 100 ou 200+ jogadas anteriores, OU (B) a faixa horizontal de resultados recentes no topo/fundo da mesa. ' +
+              'Extraia TODOS os números visíveis válidos da roleta europeia (apenas inteiros de 0 a 36, até 250 jogadas), ordenados exatamente do MAIS RECENTE para o MAIS ANTIGO (numbersNewestFirst). ' +
+              'Regra de leitura para grelhas: geralmente o número mais recente fica no topo-esquerda (linha 1, coluna 1) seguindo da esquerda para a direita por linha; se houver uma seta/destaque indicando o último giro, comece por ele em ordem cronológica reversa. ' +
+              'Ignore multiplicadores (ex: 50x, 100x, 250x) e valores monetários. ' +
+              'Extraia também o saldo visível em AOA (se houver), se o modo Aurum está ativo, e o nome da mesa/provedor.',
           },
         ],
       },
@@ -74,7 +76,12 @@ app.post('/api/analyze-screenshot', async (req, res) => {
             numbersNewestFirst: {
               type: Type.ARRAY,
               items: { type: Type.INTEGER },
-              description: 'Números da faixa superior da esquerda para a direita (0 a 36).',
+              description:
+                'Todos os números extraídos (0 a 36, até 250 jogadas) ordenados do mais recente ao mais antigo.',
+            },
+            gridDetected: {
+              type: Type.BOOLEAN,
+              description: 'true se a imagem contém uma grelha/painel estendido de histórico (50-200+ giros), false se for apenas faixa simples.',
             },
             balanceAoa: {
               type: Type.NUMBER,
@@ -82,15 +89,15 @@ app.post('/api/analyze-screenshot', async (req, res) => {
             },
             providerLabel: {
               type: Type.STRING,
-              description: 'Nome do provedor ou número da mesa visível no rodapé.',
+              description: 'Nome do provedor ou mesa visível na captura.',
             },
             aurumActive: {
               type: Type.BOOLEAN,
-              description: 'Se o modo Aurum está ligado (true) ou desligado (false).',
+              description: 'Se o modo Aurum / Multiplicador está ligado (true) ou desligado (false).',
             },
             notes: {
               type: Type.STRING,
-              description: 'Resumo curto em português sobre a leitura realizada.',
+              description: 'Resumo curto em português explicando quantos números foram lidos e a ordem usada.',
             },
           },
         },
@@ -100,18 +107,24 @@ app.post('/api/analyze-screenshot', async (req, res) => {
     const rawText = (response.text ?? '{}').trim();
     const parsed = JSON.parse(rawText);
     const numbers = Array.isArray(parsed.numbersNewestFirst)
-      ? parsed.numbersNewestFirst.filter(
-          (n: unknown): n is number =>
-            typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 36
-        )
+      ? parsed.numbersNewestFirst
+          .filter(
+            (n: unknown): n is number =>
+              typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 36
+          )
+          .slice(0, 250)
       : [];
 
     res.json({
       numbersNewestFirst: numbers,
+      gridDetected: Boolean(parsed.gridDetected) || numbers.length >= 25,
       balanceAoa: typeof parsed.balanceAoa === 'number' ? parsed.balanceAoa : null,
-      providerLabel: typeof parsed.providerLabel === 'string' ? parsed.providerLabel : 'Creedroomz',
+      providerLabel: typeof parsed.providerLabel === 'string' ? parsed.providerLabel : 'Roleta Europeia',
       aurumActive: Boolean(parsed.aurumActive),
-      notes: typeof parsed.notes === 'string' ? parsed.notes : 'Leitura concluída.',
+      notes:
+        typeof parsed.notes === 'string'
+          ? parsed.notes
+          : `${numbers.length} jogadas extraídas da mesa.`,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro ao processar imagem.';
@@ -368,11 +381,21 @@ app.post('/api/analyze-quant-ai', async (req, res) => {
   }
 });
 
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok' });
+});
+
 async function startServer() {
+  const disableHmr = process.env.DISABLE_HMR === 'true';
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: !disableHmr,
+        ...(disableHmr ? { ws: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -389,4 +412,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start RoletaVision Studio server:', err);
+  process.exit(1);
+});

@@ -6,6 +6,7 @@ interface CreedroomzBoardProps {
   suggestedChips: number[];
   fieldSuggestions: FieldSuggestions;
   onRegisterSpin: (num: number) => void;
+  compact?: boolean;
 }
 
 export const CreedroomzBoard: React.FC<CreedroomzBoardProps> = ({
@@ -13,75 +14,172 @@ export const CreedroomzBoard: React.FC<CreedroomzBoardProps> = ({
   suggestedChips,
   fieldSuggestions,
   onRegisterSpin,
+  compact = false,
 }) => {
   const suggestedSet = new Set(suggestedChips);
 
-  const rows = Array.from({ length: 12 }, (_, rowIdx) => [
-    rowIdx * 3 + 1,
-    rowIdx * 3 + 2,
-    rowIdx * 3 + 3,
-  ]);
-
-  const outsideFields = [
+  // Layout horizontal exato da mesa Creedroomz / Inferno Roulette:
+  // Linha superior (Coluna 3): 3, 6, 9, ..., 36
+  // Linha do meio (Coluna 2): 2, 5, 8, ..., 35
+  // Linha inferior (Coluna 1): 1, 4, 7, ..., 34
+  const numberRows: Array<{ colIndex: 1 | 2 | 3; numbers: number[] }> = [
     {
-      label: '1-18',
-      isSuggested: fieldSuggestions.half.startsWith('1–18'),
-      bg: 'bg-[#161E2C] text-slate-300',
+      colIndex: 3,
+      numbers: Array.from({ length: 12 }, (_, c) => (c + 1) * 3),
     },
     {
-      label: 'Par',
-      isSuggested: fieldSuggestions.parity === 'Par',
-      bg: 'bg-[#161E2C] text-slate-300',
+      colIndex: 2,
+      numbers: Array.from({ length: 12 }, (_, c) => c * 3 + 2),
     },
     {
-      label: 'Verm',
-      isSuggested: fieldSuggestions.color === 'Vermelho',
-      bg: 'bg-[#991B1B] text-white',
-    },
-    {
-      label: 'Pret',
-      isSuggested: fieldSuggestions.color === 'Preto',
-      bg: 'bg-[#131720] text-slate-200',
-    },
-    {
-      label: 'Ímp',
-      isSuggested: fieldSuggestions.parity === 'Ímpar',
-      bg: 'bg-[#161E2C] text-slate-300',
-    },
-    {
-      label: '19-36',
-      isSuggested: fieldSuggestions.half.startsWith('19–36'),
-      bg: 'bg-[#161E2C] text-slate-300',
+      colIndex: 1,
+      numbers: Array.from({ length: 12 }, (_, c) => c * 3 + 1),
     },
   ];
 
-  return (
-    <div className="w-full max-w-[340px] mx-auto select-none">
-      <div className="grid grid-cols-[48px_40px_1fr] gap-1 text-xs font-mono">
-        {/* Coluna externa (1-18, Par, Vermelho, Preto, Impar, 19-36) */}
-        <div className="col-start-1 row-start-2 grid grid-rows-6 gap-1">
-          {outsideFields.map((item) => (
-            <div
-              key={item.label}
-              className={`${item.bg} relative flex items-center justify-center rounded border px-1 text-[11px] font-medium ${
-                item.isSuggested
-                  ? 'border-amber-400 ring-1 ring-amber-400/70'
-                  : 'border-slate-800'
-              }`}
-            >
-              <span>{item.label}</span>
-              {item.isSuggested && (
-                <span
-                  title="Campo sugerido"
-                  className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-400"
-                />
-              )}
-            </div>
-          ))}
-        </div>
+  const outsideFields = [
+    {
+      key: '1-18',
+      label: '1 - 18',
+      isSuggested: fieldSuggestions.half.startsWith('1–18'),
+      type: 'text' as const,
+    },
+    {
+      key: 'even',
+      label: 'Par',
+      isSuggested: fieldSuggestions.parity === 'Par',
+      type: 'text' as const,
+    },
+    {
+      key: 'red',
+      label: 'Vermelho',
+      isSuggested: fieldSuggestions.color === 'Vermelho',
+      type: 'diamond-red' as const,
+    },
+    {
+      key: 'black',
+      label: 'Preto',
+      isSuggested: fieldSuggestions.color === 'Preto',
+      type: 'diamond-black' as const,
+    },
+    {
+      key: 'odd',
+      label: 'Ímpar',
+      isSuggested: fieldSuggestions.parity === 'Ímpar',
+      type: 'text' as const,
+    },
+    {
+      key: '19-36',
+      label: '19 - 36',
+      isSuggested: fieldSuggestions.half.startsWith('19–36'),
+      type: 'text' as const,
+    },
+  ];
 
-        {/* Coluna de Duzias (1st12, 2nd12, 3rd12) */}
-        <div className="col-start-2 row-start-2 grid grid-rows-3 gap-1">
+  const cellHeight = compact ? 'h-9' : 'h-11 sm:h-12';
+  const gridGap = compact ? 'gap-[2px]' : 'gap-1';
+
+  return (
+    <div className="w-full select-none">
+      {/* Grade principal horizontal: [0] | [12 colunas x 3 linhas] | [2to1] */}
+      <div
+        className={`grid ${gridGap} font-mono ${
+          compact
+            ? 'grid-cols-[24px_1fr_28px]'
+            : 'grid-cols-[36px_1fr_40px] sm:grid-cols-[44px_1fr_48px]'
+        }`}
+      >
+        {/* Zero verde à esquerda ocupando as 3 linhas */}
+        <button
+          type="button"
+          onClick={() => onRegisterSpin(0)}
+          className={`row-span-3 relative flex items-center justify-center rounded-l-md border font-bold text-white transition-transform active:scale-95 cursor-pointer ${
+            compact ? 'text-xs' : 'text-sm sm:text-base'
+          } ${
+            lastNumber === 0
+              ? 'border-amber-300 bg-emerald-600 ring-2 ring-amber-400 z-10'
+              : suggestedSet.has(0)
+              ? 'border-emerald-300 bg-[#15803D] hover:bg-emerald-600'
+              : 'border-emerald-700/70 bg-[#166534] hover:bg-[#15803D]'
+          }`}
+        >
+          0
+          {suggestedSet.has(0) && (
+            <span
+              title="Ficha sugerida"
+              className="absolute top-1 right-1 h-2 w-2 rounded-full bg-emerald-300"
+            />
+          )}
+        </button>
+
+        {/* 3 linhas de números (12 colunas) + coluna 2to1 à direita */}
+        {numberRows.map((row) => {
+          const isColSuggested = fieldSuggestions.columnIndex === row.colIndex;
+          return (
+            <React.Fragment key={row.colIndex}>
+              <div className={`grid grid-cols-12 ${gridGap}`}>
+                {row.numbers.map((num) => {
+                  const color = getRouletteColor(num);
+                  const isSuggested = suggestedSet.has(num);
+                  const isLast = lastNumber === num;
+                  const bgClass =
+                    color === 'red'
+                      ? 'bg-[#A61B26] hover:bg-[#BE222E]'
+                      : 'bg-[#121722] hover:bg-[#1D2434]';
+
+                  return (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => onRegisterSpin(num)}
+                      className={`relative flex ${cellHeight} items-center justify-center rounded-[3px] border font-semibold text-white transition-transform active:scale-95 cursor-pointer tabular-nums ${
+                        compact ? 'text-[11px]' : 'text-xs sm:text-sm'
+                      } ${bgClass} ${
+                        isLast
+                          ? 'border-amber-300 ring-2 ring-amber-400 z-10'
+                          : isSuggested
+                          ? 'border-emerald-400'
+                          : 'border-slate-800/90'
+                      }`}
+                    >
+                      {num}
+                      {isSuggested && (
+                        <span
+                          title="Ficha sugerida"
+                          className={`absolute rounded-full bg-emerald-400 ${
+                            compact
+                              ? 'top-0.5 right-0.5 h-1.5 w-1.5'
+                              : '-top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center text-[8px] font-bold text-slate-950'
+                          }`}
+                        >
+                          {compact ? '' : '+'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Botão indicador 2to1 da linha */}
+              <div
+                title={`Coluna ${row.colIndex}`}
+                className={`flex ${cellHeight} items-center justify-center rounded-r-[3px] border font-medium ${
+                  compact ? 'text-[9px]' : 'text-[11px]'
+                } ${
+                  isColSuggested
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/70'
+                    : 'border-slate-800 bg-[#141A26] text-slate-400'
+                }`}
+              >
+                2to1
+              </div>
+            </React.Fragment>
+          );
+        })}
+
+        {/* Espaço vazio sob o Zero + Linha das 3 Dúzias alinhadas com as 12 colunas */}
+        <div aria-hidden="true" />
+        <div className={`grid grid-cols-3 ${gridGap}`}>
           {[
             { idx: 1, label: '1st 12' },
             { idx: 2, label: '2nd 12' },
@@ -91,104 +189,74 @@ export const CreedroomzBoard: React.FC<CreedroomzBoardProps> = ({
             return (
               <div
                 key={dz.label}
-                className={`relative flex items-center justify-center rounded border text-[11px] font-medium ${
+                className={`flex items-center justify-center rounded-[3px] border font-medium ${
+                  compact ? 'h-7 text-[10px]' : 'h-9 text-xs'
+                } ${
                   highlighted
-                    ? 'border-amber-400 bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/60'
-                    : 'border-slate-800 bg-[#161E2C] text-slate-300'
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/70'
+                    : 'border-slate-800 bg-[#141A26] text-slate-300'
                 }`}
               >
-                <span className="-rotate-90 whitespace-nowrap">{dz.label}</span>
+                {dz.label}
               </div>
             );
           })}
         </div>
+        <div aria-hidden="true" />
 
-        {/* Zero no topo */}
-        <button
-          type="button"
-          onClick={() => onRegisterSpin(0)}
-          className={`col-start-3 row-start-1 relative flex h-10 items-center justify-center rounded border font-bold transition-colors cursor-pointer ${
-            lastNumber === 0
-              ? 'border-amber-400 bg-emerald-700 text-white'
-              : 'border-emerald-700/60 bg-emerald-800/80 text-white hover:bg-emerald-700'
-          }`}
-        >
-          0
-          {suggestedSet.has(0) && (
-            <span className="absolute right-2 h-4 w-4 rounded-full border-2 border-amber-300 bg-amber-500/90 text-[9px] leading-3 flex items-center justify-center text-slate-950 font-bold">
-              +
+        {/* Espaço vazio sob o Zero + Linha externa inferior (1-18, Par, Vermelho, Preto, Ímpar, 19-36) */}
+        <div aria-hidden="true" />
+        <div className={`grid grid-cols-6 ${gridGap}`}>
+          {outsideFields.map((item) => (
+            <div
+              key={item.key}
+              title={item.label}
+              className={`relative flex items-center justify-center rounded-[3px] border font-medium ${
+                compact ? 'h-7 text-[9px]' : 'h-9 text-[11px] sm:text-xs'
+              } ${
+                item.isSuggested
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/70'
+                  : 'border-slate-800 bg-[#141A26] text-slate-300'
+              }`}
+            >
+              {item.type === 'diamond-red' ? (
+                <span
+                  aria-label="Vermelho"
+                  className={`inline-block rotate-45 bg-[#C81E2B] border border-red-400 ${
+                    compact ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'
+                  }`}
+                />
+              ) : item.type === 'diamond-black' ? (
+                <span
+                  aria-label="Preto"
+                  className={`inline-block rotate-45 bg-[#0B0F17] border border-slate-500 ${
+                    compact ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'
+                  }`}
+                />
+              ) : (
+                <span>{item.label}</span>
+              )}
+            </div>
+          ))}
+        </div>
+        <div aria-hidden="true" />
+      </div>
+
+      {!compact && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm border border-amber-400 bg-amber-500/20" />
+              Campos externos sugeridos (2to1, Dúzias, Cor, Par/Ímpar, 1-18/19-36)
             </span>
-          )}
-        </button>
-
-        {/* Grade 3x12 de 1 a 36 */}
-        <div className="col-start-3 row-start-2 grid grid-cols-3 gap-1">
-          {rows.flat().map((num) => {
-            const color = getRouletteColor(num);
-            const isSuggested = suggestedSet.has(num);
-            const isLast = lastNumber === num;
-            const bgClass =
-              color === 'red'
-                ? 'bg-[#A61B26] hover:bg-[#BE222E]'
-                : 'bg-[#171C26] hover:bg-[#222938]';
-
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() => onRegisterSpin(num)}
-                className={`relative flex h-9 items-center justify-center rounded border text-xs font-semibold text-white transition-transform active:scale-95 cursor-pointer ${bgClass} ${
-                  isLast
-                    ? 'border-amber-400 ring-1 ring-amber-400'
-                    : isSuggested
-                    ? 'border-emerald-400'
-                    : 'border-slate-800/90'
-                }`}
-              >
-                {num}
-                {isSuggested && (
-                  <span
-                    title="Ficha sugerida"
-                    className="absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-400 text-[8px] font-bold text-slate-950"
-                  >
-                    +
-                  </span>
-                )}
-              </button>
-            );
-          })}
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-400" />
+              Números diretos sugeridos
+            </span>
+          </div>
+          <span className="text-slate-500">Toque em qualquer número (0–36) para marcar o resultado</span>
         </div>
-
-        {/* Linha inferior 2 to 1 (Colunas) */}
-        <div className="col-start-3 row-start-3 grid grid-cols-3 gap-1">
-          {[1, 2, 3].map((colIdx) => {
-            const isSuggested = fieldSuggestions.columnIndex === colIdx;
-            return (
-              <div
-                key={colIdx}
-                className={`flex h-8 items-center justify-center rounded border text-[10px] font-medium ${
-                  isSuggested
-                    ? 'border-amber-400 bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/60'
-                    : 'border-slate-800 bg-[#161E2C] text-slate-400'
-                }`}
-              >
-                Col {colIdx}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-400">
-        <span className="flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-sm border border-amber-400 bg-amber-500/20" />
-          Campos externos sugeridos
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-400" />
-          Números sugeridos
-        </span>
-      </div>
+      )}
     </div>
   );
 };

@@ -42,16 +42,20 @@ export interface RoundEvaluation {
 export interface MarketAccuracy {
   market: string;
   hits: number;
+  misses: number;
   attempts: number;
   ratePct: number;
+  errorRatePct: number;
   expectedRandomPct: number;
 }
 
 export interface AccuracySummary {
   evaluatedRounds: number;
   totalHits: number;
+  totalMisses: number;
   totalAttempts: number;
   overallRatePct: number;
+  overallErrorRatePct: number;
   levelLabel: string;
   byMarket: MarketAccuracy[];
   lastRound: RoundEvaluation | null;
@@ -383,21 +387,21 @@ export function evaluateAccuracy(
   learnedPriorSpinsNewestFirst: number[] = []
 ): AccuracySummary {
   const emptyMarkets: MarketAccuracy[] = [
-    { market: 'Vermelho / Preto', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 48.6 },
-    { market: 'Par / Ímpar', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 48.6 },
-    { market: '1–18 / 19–36', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 48.6 },
-    { market: 'Dúzias (Blocos)', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 32.4 },
-    { market: 'Colunas (2to1)', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 32.4 },
-    { market: 'Vizinhos (±2)', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 13.5 },
-    { market: 'Setor da Roda', hits: 0, attempts: 0, ratePct: 0, expectedRandomPct: 32.4 },
+    { market: 'Vermelho / Preto', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 48.6 },
+    { market: 'Par / Ímpar', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 48.6 },
+    { market: '1–18 / 19–36', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 48.6 },
+    { market: 'Dúzias (Blocos)', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 32.4 },
+    { market: 'Colunas (2to1)', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 32.4 },
+    { market: 'Vizinhos (±2)', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 13.5 },
+    { market: 'Setor da Roda', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 32.4 },
   ];
 
-  // Backtest imediato sobre o histórico já lido da mesa (até últimas 30 rodadas)
+  // Backtest imediato sobre o histórico já lido da mesa (até últimas 50 rodadas)
   let tableHistoryRounds = 0;
   let tableHistoryHits = 0;
   let tableHistoryAttempts = 0;
   if (learnedPriorSpinsNewestFirst.length >= 4) {
-    const tableChrono = [...learnedPriorSpinsNewestFirst.slice(0, 30)].reverse();
+    const tableChrono = [...learnedPriorSpinsNewestFirst.slice(0, 50)].reverse();
     for (let i = 1; i < tableChrono.length; i++) {
       const priorNewestFirst = tableChrono.slice(0, i).reverse();
       const { suggestions, topSector } = computeFieldSuggestions(priorNewestFirst, profile);
@@ -429,8 +433,10 @@ export function evaluateAccuracy(
     return {
       evaluatedRounds: 0,
       totalHits: 0,
+      totalMisses: 0,
       totalAttempts: 0,
       overallRatePct: 0,
+      overallErrorRatePct: 0,
       levelLabel:
         learnedPriorSpinsNewestFirst.length > 0
           ? 'Sessão zerada (aprendizagem preservada)'
@@ -445,8 +451,8 @@ export function evaluateAccuracy(
     };
   }
 
-  // Ordem cronológica da sessão atual: oldest -> newest (avalia últimas 100 rodadas para rapidez)
-  const boundedSession = sessionSpinsNewestFirst.slice(0, 100);
+  // Ordem cronológica da sessão atual: oldest -> newest (avalia últimas 250 rodadas)
+  const boundedSession = sessionSpinsNewestFirst.slice(0, 250);
   const sessionChronological = [...boundedSession].reverse();
 
   const marketStats = [
@@ -466,7 +472,7 @@ export function evaluateAccuracy(
     const combinedPriorNewestFirst = [
       ...priorSessionNewestFirst,
       ...learnedPriorSpinsNewestFirst,
-    ].slice(0, 150);
+    ].slice(0, 300);
 
     // Se ainda não existia nenhum giro prévio (nem na mesa/backup), o primeiro giro apenas inicia a leitura
     if (combinedPriorNewestFirst.length === 0) {
@@ -585,8 +591,10 @@ export function evaluateAccuracy(
     return {
       evaluatedRounds: 0,
       totalHits: 0,
+      totalMisses: 0,
       totalAttempts: 0,
       overallRatePct: 0,
+      overallErrorRatePct: 0,
       levelLabel: '1º giro lido · Aguardando próxima rodada para medir acerto',
       byMarket: emptyMarkets,
       lastRound: null,
@@ -600,7 +608,9 @@ export function evaluateAccuracy(
 
   const totalHits = marketStats.reduce((acc, m) => acc + m.hits, 0);
   const totalAttempts = marketStats.reduce((acc, m) => acc + m.attempts, 0);
+  const totalMisses = totalAttempts - totalHits;
   const overallRatePct = totalAttempts > 0 ? (totalHits / totalAttempts) * 100 : 0;
+  const overallErrorRatePct = totalAttempts > 0 ? (totalMisses / totalAttempts) * 100 : 0;
 
   let levelLabel = 'Leitura em Calibração';
   if (roundEvaluations.length >= 3) {
@@ -614,13 +624,20 @@ export function evaluateAccuracy(
   return {
     evaluatedRounds: roundEvaluations.length,
     totalHits,
+    totalMisses,
     totalAttempts,
     overallRatePct,
+    overallErrorRatePct,
     levelLabel,
-    byMarket: marketStats.map((m) => ({
-      ...m,
-      ratePct: m.attempts > 0 ? (m.hits / m.attempts) * 100 : 0,
-    })),
+    byMarket: marketStats.map((m) => {
+      const misses = m.attempts - m.hits;
+      return {
+        ...m,
+        misses,
+        ratePct: m.attempts > 0 ? (m.hits / m.attempts) * 100 : 0,
+        errorRatePct: m.attempts > 0 ? (misses / m.attempts) * 100 : 0,
+      };
+    }),
     lastRound: newestRounds[0] ?? null,
     recentRounds: newestRounds.slice(0, 8),
     tableHistoryRounds,

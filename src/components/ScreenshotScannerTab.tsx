@@ -282,14 +282,14 @@ export const ScreenshotScannerTab: React.FC<ScreenshotScannerTabProps> = ({
       <div className="lg:col-span-7 space-y-5">
         <div className="rounded-xl border border-slate-800 bg-[#131924] p-6">
           <h2 className="text-lg font-semibold text-slate-100">
-            Leitura Sem Trocar de Aba (12s por Rodada)
+            Leitor de Print da Mesa (100–200 Jogadas)
           </h2>
           <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
-            Para acompanhar rodadas rápidas de 12 segundos sem perder tempo trocando de janela:
-            no <strong className="text-slate-200">App Android (APK)</strong>, o navegador roda
-            dentro do próprio aplicativo e lê a faixa a cada <strong className="text-emerald-400">1 segundo</strong>.
-            Se preferir usar um <strong className="text-slate-200">segundo aparelho</strong> ou PC,
-            ative a câmera ao lado para ler a tela automaticamente.
+            Carregue um print do painel/histórico da mesa (50, 100 ou 200+ jogadas) para extrair
+            automaticamente todos os números e calibrar a{' '}
+            <strong className="text-slate-200">Aposta Mestra</strong> e todas as opções da mesa.
+            Também pode usar a câmera de um{' '}
+            <strong className="text-slate-200">segundo aparelho</strong> se preferir.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">

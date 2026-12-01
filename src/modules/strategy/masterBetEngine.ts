@@ -606,6 +606,148 @@ export function computeMasterBet(params: {
   };
 }
 
+export interface MasterBetRoundEval {
+  roundIndex: number;
+  actualNumber: number;
+  action: 'APOSTAR' | 'AGUARDAR';
+  market: string;
+  direction: string;
+  hit: boolean | null;
+}
+
+export interface MasterBetAccuracySummary {
+  evaluatedBets: number;
+  totalSessionRounds: number;
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  errorRatePct: number;
+  lastEval: MasterBetRoundEval | null;
+}
+
+function didRouletteNumberHitMasterBet(
+  actual: number,
+  market: string,
+  direction: string
+): boolean {
+  const actualColor = getRouletteColor(actual);
+  if (market.includes('Cor') || direction === 'Vermelho' || direction === 'Preto') {
+    return (
+      (direction === 'Vermelho' && actualColor === 'red') ||
+      (direction === 'Preto' && actualColor === 'black')
+    );
+  }
+  if (market.includes('Par')) {
+    if (actual === 0) return false;
+    return direction === 'Par' ? actual % 2 === 0 : actual % 2 === 1;
+  }
+  if (market.includes('Dúzia')) {
+    if (actual === 0) return false;
+    if (direction.startsWith('1ª')) return actual >= 1 && actual <= 12;
+    if (direction.startsWith('2ª')) return actual >= 13 && actual <= 24;
+    if (direction.startsWith('3ª')) return actual >= 25 && actual <= 36;
+    return false;
+  }
+  if (market.includes('Setor') || market.includes('Vizinhos')) {
+    const bracketMatch = direction.match(/\[([^\]]+)\]/);
+    const neighbors = bracketMatch
+      ? bracketMatch[1]
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => !Number.isNaN(n))
+      : [];
+    const inSector =
+      (direction.includes('Voisins') && VOISINS_SET.has(actual)) ||
+      (direction.includes('Tiers') && TIERS_SET.has(actual)) ||
+      (direction.includes('Orphelins') && ORPHELINS_SET.has(actual));
+    return inSector || neighbors.includes(actual);
+  }
+  return false;
+}
+
+export function evaluateRouletteMasterBetAccuracy(
+  sessionSpinsNewestFirst: number[],
+  learnedPriorSpinsNewestFirst: number[],
+  bankroll: BankrollPolicyConfig
+): MasterBetAccuracySummary {
+  if (sessionSpinsNewestFirst.length === 0) {
+    return {
+      evaluatedBets: 0,
+      totalSessionRounds: 0,
+      hits: 0,
+      misses: 0,
+      hitRatePct: 0,
+      errorRatePct: 0,
+      lastEval: null,
+    };
+  }
+
+  const boundedSession = sessionSpinsNewestFirst.slice(0, 250);
+  const chrono = [...boundedSession].reverse();
+  let hits = 0;
+  let misses = 0;
+  let evaluatedBets = 0;
+  let lastEval: MasterBetRoundEval | null = null;
+
+  for (let i = 0; i < chrono.length; i++) {
+    const priorSessionNewestFirst = chrono.slice(0, i).reverse();
+    const priorNewestFirst = [
+      ...priorSessionNewestFirst,
+      ...learnedPriorSpinsNewestFirst,
+    ].slice(0, 300);
+
+    if (priorNewestFirst.length === 0) continue;
+
+    const signals = evaluateStrategySignals({
+      game: 'roulette',
+      rouletteNewestFirst: priorNewestFirst,
+      bacboRounds: [],
+      aviatorRounds: [],
+      ocrConfidencePct: 95,
+    });
+    const master = computeMasterBet({
+      game: 'roulette',
+      signals,
+      bankroll,
+      ocrConfidencePct: 95,
+    });
+    const actual = chrono[i];
+    if (master.action === 'APOSTAR') {
+      const hit = didRouletteNumberHitMasterBet(actual, master.market, master.direction);
+      evaluatedBets++;
+      if (hit) hits++;
+      else misses++;
+      lastEval = {
+        roundIndex: i + 1,
+        actualNumber: actual,
+        action: master.action,
+        market: master.market,
+        direction: master.direction,
+        hit,
+      };
+    } else {
+      lastEval = {
+        roundIndex: i + 1,
+        actualNumber: actual,
+        action: master.action,
+        market: master.market,
+        direction: master.direction,
+        hit: null,
+      };
+    }
+  }
+
+  return {
+    evaluatedBets,
+    totalSessionRounds: chrono.length,
+    hits,
+    misses,
+    hitRatePct: evaluatedBets > 0 ? (hits / evaluatedBets) * 100 : 0,
+    errorRatePct: evaluatedBets > 0 ? (misses / evaluatedBets) * 100 : 0,
+    lastEval,
+  };
+}
+
 function createMulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
