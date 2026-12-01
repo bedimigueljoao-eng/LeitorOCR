@@ -24,11 +24,11 @@ export const AndroidBuilderTab: React.FC<AndroidBuilderTabProps> = ({
     },
     {
       path: '.github/workflows/build-apk.yml',
-      role: 'Compila automaticamente o APK no GitHub Actions (Node 20, JDK 17, setup-android@v3, ./gradlew assembleDebug)',
+      role: 'Compila automaticamente o APK no GitHub Actions e publica em Artifacts (RoletaVision-APK) e Releases',
     },
     {
-      path: 'android-app/app/src/main/java/ao/kwanzabet/roletavision/MainActivity.kt',
-      role: 'Módulo nativo complementar com navegador integrado (WebView) + ML Kit OCR em Kotlin',
+      path: 'android/app/src/main/java/com/roletavision/app/MainActivity.java',
+      role: 'Activity nativa com ecrã dividido, navegador integrado (WebView) e leitor OCR opcional',
     },
   ];
 
@@ -53,41 +53,49 @@ export const AndroidBuilderTab: React.FC<AndroidBuilderTabProps> = ({
             <span className="font-mono text-slate-200">Capacitor</span> na pasta{' '}
             <span className="font-mono text-slate-200">android/</span> (ID{' '}
             <span className="font-mono text-slate-200">com.roletavision.app</span>), junto com o
-            workflow corrigido em{' '}
+            workflow atualizado em{' '}
             <span className="font-mono text-slate-200">.github/workflows/build-apk.yml</span>.
           </p>
 
           <div className="mt-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-200">
-              Como baixar o aplicativo instalado no seu telefone
+              Como baixar o APK ou o código no GitHub
             </h3>
             <ol className="space-y-2.5 text-sm text-slate-300">
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-bold text-amber-400 pt-0.5">01.</span>
                 <span>
-                  Exporte ou envie este projeto completo para o seu repositório no{' '}
-                  <strong className="text-slate-100">GitHub</strong> (ramo{' '}
-                  <span className="font-mono text-xs">main</span>).
+                  Envie este projeto completo para o seu repositório no{' '}
+                  <strong className="text-slate-100">GitHub</strong>. Se quiser baixar só o código
+                  no computador/telemóvel, clique no botão verde{' '}
+                  <strong className="text-slate-100">Code → Download ZIP</strong>.
                 </span>
               </li>
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-bold text-amber-400 pt-0.5">02.</span>
                 <span>
-                  Após o workflow <span className="font-mono text-xs">Compilar RoletaVision APK</span>{' '}
-                  concluir, abra a seção <strong className="text-slate-100">Releases</strong> na
-                  página principal do repositório para baixar{' '}
-                  <span className="font-mono text-xs text-emerald-400">RoletaVision.apk</span> direto
-                  no telemóvel.
+                  Para baixar o instalador <span className="font-mono text-xs text-emerald-400">RoletaVision.apk</span>, abra a aba{' '}
+                  <strong className="text-slate-100">Actions</strong> no GitHub, clique em{' '}
+                  <span className="font-mono text-xs">Compilar RoletaVision APK</span> (ou em{' '}
+                  <strong className="text-slate-100">Run workflow</strong> se ainda não tiver
+                  corrido) e baixe{' '}
+                  <span className="font-mono text-xs text-emerald-400">RoletaVision-APK</span> na
+                  seção <strong className="text-slate-100">Artifacts</strong> no fundo da página — ou
+                  em <strong className="text-slate-100">Releases</strong> na barra lateral direita.
                 </span>
               </li>
               <li className="flex gap-3">
                 <span className="font-mono text-xs font-bold text-amber-400 pt-0.5">03.</span>
                 <span>
-                  Baixe o <span className="font-mono text-xs">.apk</span> no seu Android, instale,
-                  faça login na Kwanzabet pelo navegador interno do app e toque em{' '}
-                  <strong className="text-slate-100">Iniciar Aposta</strong> para carregar o print
-                  das 100–200 jogadas e marcar os novos números diretamente na mesa (com{' '}
-                  <span className="font-mono text-xs">OCR OFF</span> por padrão para evitar leituras falsas).
+                  Se baixar pelos <strong className="text-slate-100">Artifacts</strong>, extraia o{' '}
+                  <span className="font-mono text-xs">.zip</span> para obter{' '}
+                  <span className="font-mono text-xs">RoletaVision.apk</span> (em{' '}
+                  <strong className="text-slate-100">Releases</strong> já vem direto em{' '}
+                  <span className="font-mono text-xs">.apk</span>). Instale no Android, entre na
+                  Kwanzabet pelo navegador interno e toque em{' '}
+                  <strong className="text-slate-100">Iniciar Aposta</strong> para enviar o print
+                  das 100–200 jogadas e marcar os novos números na mesa (com{' '}
+                  <span className="font-mono text-xs">OCR OFF</span> por padrão).
                 </span>
               </li>
             </ol>

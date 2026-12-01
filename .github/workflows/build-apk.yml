@@ -2,7 +2,6 @@ name: Compilar RoletaVision APK
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -40,17 +39,28 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
 
-      - name: Dar permissão ao gradlew
-        run: chmod +x android/gradlew
+      - name: Preparar e dar permissão ao gradlew
+        run: |
+          sed -i 's/\r$//' android/gradlew
+          chmod +x android/gradlew
 
       - name: Compilar APK Debug
-        run: cd android && ./gradlew assembleDebug
+        run: cd android && ./gradlew assembleDebug --no-daemon
 
       - name: Preparar ficheiro RoletaVision.apk
         run: cp android/app/build/outputs/apk/debug/app-debug.apk RoletaVision.apk
 
+      - name: Disponibilizar APK nos Artifacts do Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoletaVision-APK
+          path: RoletaVision.apk
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Publicar Release com RoletaVision.apk
         uses: softprops/action-gh-release@v2
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
