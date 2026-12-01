@@ -1802,6 +1802,297 @@ public class ScreenScanner {
         return deduped;
     }
 
+    public interface UploadedRouletteCallback {
+        void onResult(List<Integer> numbersNewestFirst, boolean gridDetected, String notes);
+    }
+
+    public void scanUploadedRouletteBitmap(
+            Bitmap rawBitmap,
+            RoiConfigStore.HsvColorProfile hsvProfile,
+            UploadedRouletteCallback callback
+    ) {
+        if (rawBitmap == null || rawBitmap.isRecycled()) {
+            callback.onResult(Collections.emptyList(), false, "Imagem inválida.");
+            return;
+        }
+
+        int srcW = rawBitmap.getWidth();
+        int srcH = rawBitmap.getHeight();
+        if (srcW < MIN_IMAGE_DIMENSION_PX || srcH < MIN_IMAGE_DIMENSION_PX) {
+            callback.onResult(Collections.emptyList(), false, "Imagem muito pequena para leitura.");
+            return;
+        }
+
+        final RoiConfigStore.HsvColorProfile profile =
+                hsvProfile != null ? hsvProfile : RoiConfigStore.HsvColorProfile.defaultForSite("kwanzabet");
+
+        Bitmap working = rawBitmap;
+        boolean ownsWorking = false;
+        int maxSide = Math.max(srcW, srcH);
+        if (maxSide > 1800) {
+            float ratio = 1800f / maxSide;
+            working = Bitmap.createScaledBitmap(
+                    rawBitmap,
+                    Math.max(1, Math.round(srcW * ratio)),
+                    Math.max(1, Math.round(srcH * ratio)),
+                    true
+            );
+            ownsWorking = true;
+        } else if (srcH < 140) {
+            working = Bitmap.createScaledBitmap(rawBitmap, srcW * 2, srcH * 2, true);
+            ownsWorking = true;
+        }
+
+        final Bitmap colorBitmap = working;
+        final boolean recycleColor = ownsWorking;
+        final Bitmap ocrBitmap = buildClaheGrayscaleBitmap(colorBitmap, false, ROULETTE_CLAHE_CLIP_FACTOR);
+        final int sw = ocrBitmap.getWidth();
+        final int sh = ocrBitmap.getHeight();
+
+        InputImage image = InputImage.fromBitmap(ocrBitmap, 0);
+        recognizer.process(image)
+                .addOnSuccessListener(visionText -> {
+                    List<DetectedPill> candidates = new ArrayList<>();
+                    for (Text.TextBlock block : visionText.getTextBlocks()) {
+                        for (Text.Line line : block.getLines()) {
+                            for (Text.Element element : line.getElements()) {
+                                Rect box = element.getBoundingBox();
+                                if (box == null) continue;
+                                int bh = box.height();
+                                int bw = box.width();
+                                if (bh < 8 || bh > sh * 0.45f || bw > sh * 0.90f) continue;
+
+                                String raw = element.getText();
+                                if (raw == null) continue;
+                                String cleaned = raw.trim();
+                                if (cleaned.isEmpty()) continue;
+
+                                String lower = cleaned.toLowerCase(Locale.US);
+                                if (lower.contains("x") || lower.contains("×") || lower.contains(".")
+                                        || lower.contains("%") || lower.contains(":") || lower.contains(",")) {
+                                    continue;
+                                }
+
+                                if (cleaned.length() >= 3 && cleaned.length() <= 4 && bw > bh * 1.15f) {
+                                    List<DetectedPill> splitList = new ArrayList<>();
+                                    if (trySplitGluedPills(cleaned, box, element, colorBitmap, profile,
+                                            sw, sh, false, splitList, Collections.emptyList(), Collections.emptyList())) {
+                                        candidates.addAll(splitList);
+                                        continue;
+                                    }
+                                }
+
+                                PillColor sampledColor = sampleUploadedPillColorHsv(colorBitmap, box, profile, cleaned);
+                                Integer parsed = parseRouletteToken(cleaned, sampledColor);
+                                if (parsed != null) {
+                                    boolean colorMatched = sampledColor != null;
+                                    float conf = estimateElementConfidence(element, colorMatched);
+                                    candidates.add(new DetectedPill(
+                                            parsed,
+                                            box.left,
+                                            (box.top + box.bottom) / 2,
+                                            bh,
+                                            conf,
+                                            colorMatched
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    ocrBitmap.recycle();
+                    if (recycleColor && !colorBitmap.isRecycled()) {
+                        colorBitmap.recycle();
+                    }
+
+                    List<Integer> extracted = extractUploadedHistoryGrid(candidates);
+                    boolean gridDetected = extracted.size() >= 18;
+                    String notes = extracted.isEmpty()
+                            ? "Nenhum número de roleta válido identificado na captura."
+                            : String.format(Locale.US, "%d jogadas lidas offline via ML Kit.", extracted.size());
+                    callback.onResult(extracted, gridDetected, notes);
+                })
+                .addOnFailureListener(e -> {
+                    ocrBitmap.recycle();
+                    if (recycleColor && !colorBitmap.isRecycled()) {
+                        colorBitmap.recycle();
+                    }
+                    callback.onResult(Collections.emptyList(), false, "Falha no OCR nativo da imagem.");
+                });
+    }
+
+    private PillColor sampleUploadedPillColorHsv(
+            Bitmap bitmap,
+            Rect box,
+            RoiConfigStore.HsvColorProfile profile,
+            String cleanedToken
+    ) {
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int xStart = clamp(box.left - 2, 0, w - 1);
+        int xEnd = clamp(box.right + 2, 0, w - 1);
+        int yStart = clamp(box.top - 2, 0, h - 1);
+        int yEnd = clamp(box.bottom + 2, 0, h - 1);
+        if (xEnd <= xStart || yEnd <= yStart) return null;
+
+        int votesGreen = 0;
+        int votesRed = 0;
+        int votesBlack = 0;
+        float[] hsv = new float[3];
+
+        for (int r = 0; r < 5; r++) {
+            int py = clamp(yStart + (r * (yEnd - yStart)) / 4, 0, h - 1);
+            for (int c = 0; c < 5; c++) {
+                int px = clamp(xStart + (c * (xEnd - xStart)) / 4, 0, w - 1);
+                Color.colorToHSV(bitmap.getPixel(px, py), hsv);
+                float hue = hsv[0];
+                float sat = hsv[1];
+                float val = hsv[2];
+
+                if (sat < 0.18f && val > 0.65f) continue;
+
+                if (hue >= profile.greenHueMin && hue <= profile.greenHueMax
+                        && sat >= profile.greenMinSat && val >= profile.greenMinVal) {
+                    votesGreen++;
+                } else if ((hue <= profile.redHueLowMax || hue >= profile.redHueHighMin)
+                        && sat >= profile.redMinSat && val >= profile.redMinVal) {
+                    votesRed++;
+                } else if ((sat <= profile.blackMaxSat && val <= profile.blackMaxVal + 0.18f) || val <= 0.28f) {
+                    votesBlack++;
+                }
+            }
+        }
+
+        // Suporta texto colorido sobre fundo escuro (ex: dígitos vermelhos/verdes em célula preta)
+        if ("0".equals(cleanedToken) && votesGreen >= 2) return PillColor.GREEN;
+        if (votesGreen > votesRed && votesGreen >= votesBlack && votesGreen >= 2) return PillColor.GREEN;
+        if (votesRed >= 2 && votesRed >= votesGreen) {
+            try {
+                int valNum = Integer.parseInt(cleanedToken);
+                if (RED_NUMBERS.contains(valNum)) return PillColor.RED;
+            } catch (NumberFormatException ignored) {
+                // fallback below
+            }
+        }
+        if (votesRed > votesGreen && votesRed >= votesBlack && votesRed >= 3) return PillColor.RED;
+        if (votesBlack > votesRed && votesBlack > votesGreen && votesBlack >= 3) return PillColor.BLACK;
+        return null;
+    }
+
+    private List<Integer> extractUploadedHistoryGrid(List<DetectedPill> candidates) {
+        if (candidates.isEmpty()) return Collections.emptyList();
+
+        List<DetectedPill> byY = new ArrayList<>(candidates);
+        Collections.sort(byY, (a, b) -> Integer.compare(a.centerY, b.centerY));
+
+        int[] heights = new int[byY.size()];
+        for (int i = 0; i < byY.size(); i++) heights[i] = byY.get(i).boxHeight;
+        Arrays.sort(heights);
+        int medianH = Math.max(12, heights[heights.length / 2]);
+        int rowTol = Math.max(10, Math.round(medianH * 0.70f));
+
+        List<List<DetectedPill>> rows = new ArrayList<>();
+        for (DetectedPill pill : byY) {
+            List<DetectedPill> targetRow = null;
+            for (List<DetectedPill> row : rows) {
+                int avgY = row.get(0).centerY;
+                if (Math.abs(pill.centerY - avgY) <= rowTol) {
+                    targetRow = row;
+                    break;
+                }
+            }
+            if (targetRow == null) {
+                targetRow = new ArrayList<>();
+                rows.add(targetRow);
+            }
+            targetRow.add(pill);
+        }
+
+        List<List<DetectedPill>> cleanedRows = new ArrayList<>();
+        for (List<DetectedPill> row : rows) {
+            Collections.sort(row, (a, b) -> Integer.compare(a.leftX, b.leftX));
+            List<DetectedPill> deduped = new ArrayList<>();
+            int lastX = -9999;
+            for (DetectedPill p : row) {
+                int minSpacing = Math.max(6, Math.round(p.boxHeight * 0.42f));
+                if (p.leftX - lastX >= minSpacing) {
+                    deduped.add(p);
+                    lastX = p.leftX;
+                } else if (!deduped.isEmpty()) {
+                    DetectedPill prev = deduped.get(deduped.size() - 1);
+                    if (!prev.colorMatched && p.colorMatched) {
+                        deduped.set(deduped.size() - 1, p);
+                        lastX = p.leftX;
+                    }
+                }
+            }
+            if (isSequentialHorizontalFeltRow(deduped)) {
+                continue;
+            }
+            if (deduped.size() >= 2 || (deduped.size() == 1 && deduped.get(0).colorMatched)) {
+                cleanedRows.add(deduped);
+            }
+        }
+
+        // Remove blocos verticais do tapete de apostas (1,2,3 / 4,5,6 / 7,8,9...)
+        Set<Integer> feltRowIndices = detectVerticalFeltRowIndices(cleanedRows);
+
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < cleanedRows.size(); i++) {
+            if (feltRowIndices.contains(i)) continue;
+            List<DetectedPill> row = cleanedRows.get(i);
+            int coloredInRow = 0;
+            for (DetectedPill p : row) {
+                if (p.colorMatched) coloredInRow++;
+            }
+            if (row.size() >= 3 && coloredInRow == 0) {
+                continue;
+            }
+            for (DetectedPill p : row) {
+                out.add(p.number);
+                if (out.size() >= 250) return out;
+            }
+        }
+        return out;
+    }
+
+    private boolean isSequentialHorizontalFeltRow(List<DetectedPill> row) {
+        if (row.size() < 6) return false;
+        int step3Count = 0;
+        for (int i = 1; i < row.size(); i++) {
+            if (row.get(i).number - row.get(i - 1).number == 3) {
+                step3Count++;
+            }
+        }
+        return step3Count >= 5;
+    }
+
+    private Set<Integer> detectVerticalFeltRowIndices(List<List<DetectedPill>> rows) {
+        Set<Integer> skip = new HashSet<>();
+        int streak = 0;
+        int startIdx = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            List<DetectedPill> row = rows.get(i);
+            boolean isTripleSeq = row.size() == 3
+                    && row.get(1).number == row.get(0).number + 1
+                    && row.get(2).number == row.get(1).number + 1
+                    && row.get(0).number % 3 == 1;
+            if (isTripleSeq) {
+                if (streak == 0) startIdx = i;
+                streak++;
+            } else {
+                if (streak >= 3) {
+                    for (int k = startIdx; k < i; k++) skip.add(k);
+                }
+                streak = 0;
+            }
+        }
+        if (streak >= 3) {
+            for (int k = startIdx; k < rows.size(); k++) skip.add(k);
+        }
+        return skip;
+    }
+
     private static int clamp(int v, int min, int max) {
         return Math.max(min, Math.min(max, v));
     }

@@ -1,5 +1,9 @@
 package com.roletavision.app;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -550,5 +554,67 @@ public class BrowserScannerPlugin extends Plugin {
         res.put("bacBoScanMode", store.getBacBoScanMode());
         res.put("debugOverlayEnabled", store.isDebugOverlayEnabled());
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void analyzeScreenshotImage(PluginCall call) {
+        String imageBase64 = call.getString("imageBase64", "");
+        if (imageBase64 == null || imageBase64.isEmpty()) {
+            call.reject("Imagem em base64 é obrigatória.");
+            return;
+        }
+
+        int commaIdx = imageBase64.indexOf(',');
+        String cleanBase64 = commaIdx >= 0 ? imageBase64.substring(commaIdx + 1) : imageBase64;
+
+        byte[] decodedBytes;
+        try {
+            decodedBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            call.reject("Imagem base64 inválida.");
+            return;
+        }
+
+        BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+        boundsOpts.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length, boundsOpts);
+
+        int inSample = 1;
+        int maxDim = Math.max(boundsOpts.outWidth, boundsOpts.outHeight);
+        while (maxDim / inSample > 2400) {
+            inSample *= 2;
+        }
+
+        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+        decodeOpts.inSampleSize = inSample;
+        decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap bitmap = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length, decodeOpts);
+        if (bitmap == null) {
+            call.reject("Não foi possível descodificar a imagem selecionada.");
+            return;
+        }
+
+        RoiConfigStore store = new RoiConfigStore(getContext());
+        RoiConfigStore.HsvColorProfile profile = store.getHsvProfile(store.getActiveSite());
+        ScreenScanner scanner = new ScreenScanner();
+        scanner.scanUploadedRouletteBitmap(bitmap, profile, (numbersNewestFirst, gridDetected, notes) -> {
+            if (!bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+            JSArray arr = new JSArray();
+            if (numbersNewestFirst != null) {
+                for (Integer n : numbersNewestFirst) {
+                    arr.put(n);
+                }
+            }
+            JSObject out = new JSObject();
+            out.put("numbersNewestFirst", arr);
+            out.put("gridDetected", gridDetected);
+            out.put("balanceAoa", JSONObject.NULL);
+            out.put("providerLabel", "ML Kit Offline (Android)");
+            out.put("aurumActive", false);
+            out.put("notes", notes != null ? notes : "");
+            call.resolve(out);
+        });
     }
 }

@@ -182,6 +182,14 @@ export interface BrowserScannerPlugin {
     bacBoScanMode?: BacBoScanMode;
     debugOverlayEnabled?: boolean;
   }>;
+  analyzeScreenshotImage(options: { imageBase64: string }): Promise<{
+    numbersNewestFirst: number[];
+    gridDetected: boolean;
+    balanceAoa: number | null;
+    providerLabel: string;
+    aurumActive: boolean;
+    notes: string;
+  }>;
   addListener(
     eventName: 'spinsDetected',
     listenerFunc: (event: SpinsDetectedEvent) => void

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Upload, X, ArrowLeftRight, CheckCircle2, AlertCircle, Play } from 'lucide-react';
 import { getRouletteColor } from '../utils/rouletteEngine';
+import { analyzeRouletteScreenshot } from '../utils/localScreenshotOcr';
 
 interface StartBetModalProps {
   open: boolean;
@@ -57,26 +58,13 @@ export const StartBetModal: React.FC<StartBetModalProps> = ({
       setPreviewDataUrl(dataUrl);
       setIsAnalyzing(true);
       try {
-        const res = await fetch('/api/analyze-screenshot', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageBase64: dataUrl, mimeType: mime }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Falha ao ler os números da imagem.');
-        }
-
-        const extracted: number[] = Array.isArray(data.numbersNewestFirst)
-          ? data.numbersNewestFirst.filter(
-              (n: unknown): n is number =>
-                typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 36
-            )
-          : [];
+        const data = await analyzeRouletteScreenshot(dataUrl, mime);
+        const extracted = data.numbersNewestFirst;
 
         if (extracted.length === 0) {
           setErrorMsg(
-            'Não foram detetados números de roleta (0–36) nesta captura. Tente um recorte mais nítido da grelha de histórico ou cole os números manualmente.'
+            data.notes ||
+              'Não foram detetados números de roleta (0–36) nesta captura. Tente recortar só a grelha de histórico, cole os números manualmente ou inicie direto na mesa.'
           );
         } else {
           setRawNumbersText(extracted.join(', '));
@@ -91,7 +79,7 @@ export const StartBetModal: React.FC<StartBetModalProps> = ({
         setErrorMsg(
           err instanceof Error
             ? err.message
-            : 'Erro ao analisar captura da mesa.'
+            : 'Erro ao analisar captura da mesa. Pode colar os números ou iniciar direto na mesa.'
         );
       } finally {
         setIsAnalyzing(false);
@@ -107,12 +95,19 @@ export const StartBetModal: React.FC<StartBetModalProps> = ({
 
   const handleConfirm = () => {
     if (parsedNumbers.length === 0) {
-      setErrorMsg('Carregue um print ou cole pelo menos 1 número (0–36) para iniciar.');
+      setErrorMsg('Carregue um print, cole os números ou clique em "Começar sem print" para marcar na mesa.');
       return;
     }
     const parsedBal = Number(balanceInput);
     const nextBal = !Number.isNaN(parsedBal) && parsedBal > 0 ? parsedBal : null;
     onConfirmSession(parsedNumbers, nextBal);
+    onClose();
+  };
+
+  const handleStartEmpty = () => {
+    const parsedBal = Number(balanceInput);
+    const nextBal = !Number.isNaN(parsedBal) && parsedBal > 0 ? parsedBal : null;
+    onConfirmSession([], nextBal);
     onClose();
   };
 
@@ -275,23 +270,34 @@ export const StartBetModal: React.FC<StartBetModalProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 cursor-pointer"
+            onClick={handleStartEmpty}
+            disabled={isAnalyzing}
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
           >
-            Cancelar
+            Começar sem print (marcar na mesa)
           </button>
-          <button
-            type="button"
-            onClick={handleConfirm}
-            disabled={isAnalyzing || parsedNumbers.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
-          >
-            <Play className="h-3.5 w-3.5" />
-            <span>Confirmar Mesa e Iniciar Sessão (0% limpo)</span>
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirm}
+              disabled={isAnalyzing || parsedNumbers.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Confirmar Mesa e Iniciar Sessão (0% limpo)</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -820,8 +820,14 @@ export default function App() {
               e.preventDefault();
               setActiveTab('analyzer');
             }}
-            className="flex items-baseline gap-2 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
+            <img
+              src="/app-icon.png"
+              alt="RoletaVision"
+              referrerPolicy="no-referrer"
+              className="h-8 w-8 rounded-full border border-amber-500/40 object-cover shrink-0"
+            />
             <span className="font-display text-lg font-bold tracking-tight text-slate-100">
               RoletaVision
             </span>

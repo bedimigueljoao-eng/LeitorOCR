@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScanLine, Upload, CheckCircle2, AlertCircle, Camera, StopCircle } from 'lucide-react';
 import { getRouletteColor } from '../utils/rouletteEngine';
+import { analyzeRouletteScreenshot } from '../utils/localScreenshotOcr';
 
 interface ScreenshotScannerTabProps {
   roiTopPct: number;
@@ -104,23 +105,12 @@ export const ScreenshotScannerTab: React.FC<ScreenshotScannerTabProps> = ({
     setIsScanning(true);
     setScanError(null);
     try {
-      const response = await fetch('/api/analyze-screenshot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: base64Payload,
-          mimeType: resolvedMime,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Falha ao analisar imagem.');
-      }
-
+      const data = await analyzeRouletteScreenshot(base64Payload, resolvedMime);
       setScanResult(data);
       if (Array.isArray(data.numbersNewestFirst) && data.numbersNewestFirst.length > 0) {
         onApplyScannedResults(data.numbersNewestFirst, data.balanceAoa);
+      } else {
+        setScanError(data.notes || 'Nenhum número de roleta detetado nesta captura.');
       }
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Erro desconhecido na leitura.');
