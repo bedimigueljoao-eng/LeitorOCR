@@ -4,6 +4,16 @@ export type StrategyProfile = 'neighbors' | 'sectors' | 'balanced';
 export type SuggestedColor = 'Vermelho' | 'Preto';
 export type SuggestedParity = 'Par' | 'Ímpar';
 export type SuggestedHalf = '1–18 (Baixo)' | '19–36 (Alto)';
+export type SignalConfidenceTier = 'Baixa' | 'Média' | 'Alta';
+
+export interface FieldPredictionMeta {
+  marketKey: string;
+  strategyLabel: string;
+  backtestRatePct: number;
+  expectedPct: number;
+  confidenceScore: number;
+  confidenceTier: SignalConfidenceTier;
+}
 
 export interface FieldSuggestions {
   color: SuggestedColor;
@@ -21,6 +31,10 @@ export interface FieldSuggestions {
   anchorNumber: number;
   neighbors: number[];
   sectorName: string;
+  dualDozenLabel?: string;
+  dualColumnLabel?: string;
+  dominantWheelJump?: number | null;
+  fieldMeta?: FieldPredictionMeta[];
 }
 
 export interface MarketEvaluation {
@@ -114,6 +128,11 @@ export const WHEEL_ORDER: number[] = [
   5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26,
 ];
 
+const WHEEL_POS = new Int8Array(37);
+WHEEL_ORDER.forEach((num, idx) => {
+  WHEEL_POS[num] = idx;
+});
+
 export const RED_NUMBERS = new Set<number>([
   1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36,
 ]);
@@ -123,6 +142,10 @@ export const VOISINS_NUMBERS = [
 ];
 export const TIERS_NUMBERS = [27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33];
 export const ORPHELINS_NUMBERS = [1, 20, 14, 31, 9, 17, 34, 6];
+
+const VOISINS_SET = new Set(VOISINS_NUMBERS);
+const TIERS_SET = new Set(TIERS_NUMBERS);
+const ORPHELINS_SET = new Set(ORPHELINS_NUMBERS);
 
 export const INITIAL_SCREENSHOT_SPINS: number[] = [
   0, 28, 9, 17, 12, 3, 30, 25, 20, 2, 32, 12, 28,
@@ -134,11 +157,11 @@ export function getRouletteColor(num: number): RouletteColor {
 }
 
 export function getWheelNeighbors(anchor: number, radius = 2): number[] {
-  const idx = WHEEL_ORDER.indexOf(anchor);
+  const idx = anchor >= 0 && anchor <= 36 ? WHEEL_POS[anchor] : -1;
   if (idx === -1) return [anchor];
   const result: number[] = [];
   for (let offset = -radius; offset <= radius; offset++) {
-    const pos = ((idx + offset) % WHEEL_ORDER.length + WHEEL_ORDER.length) % WHEEL_ORDER.length;
+    const pos = ((idx + offset) % 37 + 37) % 37;
     result.push(WHEEL_ORDER[pos]);
   }
   return result;
@@ -156,8 +179,468 @@ export function getColumnOf(num: number): 0 | 1 | 2 | 3 {
   return (((num - 1) % 3) + 1) as 1 | 2 | 3;
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function tierFromScore(score: number): SignalConfidenceTier {
+  if (score >= 68) return 'Alta';
+  if (score >= 46) return 'Média';
+  return 'Baixa';
+}
+
+// Lookup rápido de paridade, cor e metade: 0 = zero, 1 = lado A, 2 = lado B
+function getBinarySide(num: number, kind: 'color' | 'parity' | 'half'): 0 | 1 | 2 {
+  if (num === 0) return 0;
+  if (kind === 'color') return RED_NUMBERS.has(num) ? 1 : 2;
+  if (kind === 'parity') return num % 2 === 0 ? 1 : 2;
+  return num <= 18 ? 1 : 2;
+}
+
+function predictBinaryStrategy(
+  spinsNewestFirst: number[],
+  startIdx: number,
+  kind: 'color' | 'parity' | 'half',
+  mode: 0 | 1 | 2 | 3
+): 1 | 2 {
+  const len = spinsNewestFirst.length - startIdx;
+  if (len <= 0) return 1;
+
+  const first = getBinarySide(spinsNewestFirst[startIdx], kind);
+  let streak = 0;
+  if (first !== 0) {
+    for (let i = startIdx; i < spinsNewestFirst.length; i++) {
+      if (getBinarySide(spinsNewestFirst[i], kind) === first) streak++;
+      else break;
+    }
+  }
+
+  let c1 = 0;
+  let c2 = 0;
+  const winLimit = Math.min(spinsNewestFirst.length, startIdx + 14);
+  for (let i = startIdx; i < winLimit; i++) {
+    const s = getBinarySide(spinsNewestFirst[i], kind);
+    if (s === 1) c1++;
+    else if (s === 2) c2++;
+  }
+
+  if (mode === 0) {
+    // Reversão à média / quebra de sequência
+    if (streak >= 2 && first !== 0) return first === 1 ? 2 : 1;
+    return c1 <= c2 ? 1 : 2;
+  }
+
+  if (mode === 1) {
+    // Momentum / surf na tendência recente
+    if (streak >= 2 && first !== 0) return first;
+    return c1 >= c2 ? 1 : 2;
+  }
+
+  if (mode === 2) {
+    // Markov 1ª ordem: o que mais saiu após o estado atual
+    if (first !== 0) {
+      let trans1 = 0;
+      let trans2 = 0;
+      const maxScan = Math.min(spinsNewestFirst.length, startIdx + 65);
+      for (let i = startIdx + 1; i < maxScan; i++) {
+        const prev = getBinarySide(spinsNewestFirst[i], kind);
+        if (prev === first) {
+          const next = getBinarySide(spinsNewestFirst[i - 1], kind);
+          if (next === 1) trans1++;
+          else if (next === 2) trans2++;
+        }
+      }
+      if (trans1 !== trans2) return trans1 > trans2 ? 1 : 2;
+    }
+    return c1 <= c2 ? 1 : 2;
+  }
+
+  // Modo 3: Fluxo exponencial ponderado (recência forte)
+  let ema1 = 0;
+  let ema2 = 0;
+  let w = 1.0;
+  const emaLimit = Math.min(spinsNewestFirst.length, startIdx + 20);
+  for (let i = startIdx; i < emaLimit; i++) {
+    const s = getBinarySide(spinsNewestFirst[i], kind);
+    if (s === 1) ema1 += w;
+    else if (s === 2) ema2 += w;
+    w *= 0.86;
+  }
+  return ema1 <= ema2 ? 1 : 2;
+}
+
+function selectAdaptiveBinaryMarket(
+  spinsNewestFirst: number[],
+  kind: 'color' | 'parity' | 'half',
+  labelA: string,
+  labelB: string,
+  marketKey: string
+): {
+  chosenSide: 1 | 2;
+  reason: string;
+  meta: FieldPredictionMeta;
+} {
+  const total = spinsNewestFirst.length;
+  const modes: Array<{ id: 0 | 1 | 2 | 3; name: string }> = [
+    { id: 0, name: 'Reversão' },
+    { id: 1, name: 'Tendência' },
+    { id: 2, name: 'Alternância/Markov' },
+    { id: 3, name: 'Fluxo Recente' },
+  ];
+
+  // Walk-forward nos últimos até 32 giros (previsão fora da amostra)
+  const evalSteps = total >= 10 ? Math.min(32, total - 5) : 0;
+  let bestMode = modes[0];
+  let bestAdjRate = -1;
+  let bestRawRate = 48.65;
+
+  if (evalSteps >= 4) {
+    for (const m of modes) {
+      let hits = 0;
+      let attempts = 0;
+      let recent10Hits = 0;
+      let recent10Att = 0;
+      for (let t = 0; t < evalSteps; t++) {
+        const actual = getBinarySide(spinsNewestFirst[t], kind);
+        const pred = predictBinaryStrategy(spinsNewestFirst, t + 1, kind, m.id);
+        attempts++;
+        const hit = actual === pred;
+        if (hit) hits++;
+        if (t < 10) {
+          recent10Att++;
+          if (hit) recent10Hits++;
+        }
+      }
+      // Suavização bayesiana (prior = 48.65% com peso 6) + recência nos últimos 10
+      const smoothed = (hits + 6 * 0.4865) / (attempts + 6);
+      const recentRate = recent10Att > 0 ? recent10Hits / recent10Att : smoothed;
+      const combined = smoothed * 0.65 + recentRate * 0.35;
+      if (combined > bestAdjRate) {
+        bestAdjRate = combined;
+        bestMode = m;
+        bestRawRate = (hits / attempts) * 100;
+      }
+    }
+  }
+
+  const chosenSide = predictBinaryStrategy(spinsNewestFirst, 0, kind, bestMode.id);
+  const chosenLabel = chosenSide === 1 ? labelA : labelB;
+
+  // Mede atraso, sequência e contagem recente para explicação e confiança
+  let delay = 0;
+  for (let i = 0; i < total; i++) {
+    if (getBinarySide(spinsNewestFirst[i], kind) === chosenSide) break;
+    delay++;
+  }
+  const first = total > 0 ? getBinarySide(spinsNewestFirst[0], kind) : 0;
+  let oppStreak = 0;
+  if (first !== 0 && first !== chosenSide) {
+    for (let i = 0; i < total; i++) {
+      if (getBinarySide(spinsNewestFirst[i], kind) === first) oppStreak++;
+      else break;
+    }
+  }
+
+  let recentA = 0;
+  let recentB = 0;
+  const win14 = Math.min(total, 14);
+  for (let i = 0; i < win14; i++) {
+    const s = getBinarySide(spinsNewestFirst[i], kind);
+    if (s === 1) recentA++;
+    else if (s === 2) recentB++;
+  }
+
+  const sampleFactor = clamp(total / 35, 0.35, 1.0);
+  const wfEdge = bestRawRate - 48.65;
+  const pressure = delay * 5.2 + oppStreak * 3.8;
+  const confidenceScore = Math.round(
+    clamp((40 + pressure + Math.max(-8, wfEdge * 1.15)) * sampleFactor, 18, 93)
+  );
+
+  const reason =
+    evalSteps >= 4
+      ? `${bestMode.name} (${bestRawRate.toFixed(0)}% em ${evalSteps}g) · ${recentA}/${recentB} (14g)`
+      : oppStreak >= 3
+      ? `Quebra após ${oppStreak} seguidos`
+      : `Equilíbrio recente (${recentA}/${recentB})`;
+
+  return {
+    chosenSide,
+    reason,
+    meta: {
+      marketKey,
+      strategyLabel: `${bestMode.name} → ${chosenLabel}`,
+      backtestRatePct: Number(bestRawRate.toFixed(1)),
+      expectedPct: 48.65,
+      confidenceScore,
+      confidenceTier: tierFromScore(confidenceScore),
+    },
+  };
+}
+
+function predictTernaryStrategy(
+  spinsNewestFirst: number[],
+  startIdx: number,
+  kind: 'dozen' | 'column',
+  mode: 0 | 1 | 2
+): 1 | 2 | 3 {
+  const getCat = kind === 'dozen' ? getDozenOf : getColumnOf;
+  const delays = [0, 0, 0];
+  const counts18 = [0, 0, 0];
+  const found = [false, false, false];
+  const total = spinsNewestFirst.length;
+
+  for (let i = startIdx; i < total; i++) {
+    const c = getCat(spinsNewestFirst[i]);
+    if (c >= 1 && c <= 3) {
+      if (!found[c - 1]) {
+        delays[c - 1] = i - startIdx;
+        found[c - 1] = true;
+      }
+      if (i - startIdx < 18) counts18[c - 1]++;
+    }
+  }
+  for (let k = 0; k < 3; k++) {
+    if (!found[k]) delays[k] = total - startIdx;
+  }
+
+  if (mode === 0) {
+    // Maior atraso
+    let best = 0;
+    if (delays[1] > delays[best]) best = 1;
+    if (delays[2] > delays[best]) best = 2;
+    return (best + 1) as 1 | 2 | 3;
+  }
+
+  if (mode === 1) {
+    // Mais quente nos últimos 18 giros
+    let best = 0;
+    if (counts18[1] > counts18[best]) best = 1;
+    if (counts18[2] > counts18[best]) best = 2;
+    return (best + 1) as 1 | 2 | 3;
+  }
+
+  // Modo 2: Transição Markov após a categoria atual
+  const lastCat = startIdx < total ? getCat(spinsNewestFirst[startIdx]) : 0;
+  if (lastCat >= 1 && lastCat <= 3) {
+    const trans = [0, 0, 0];
+    const limit = Math.min(total, startIdx + 80);
+    for (let i = startIdx + 1; i < limit; i++) {
+      if (getCat(spinsNewestFirst[i]) === lastCat) {
+        const next = getCat(spinsNewestFirst[i - 1]);
+        if (next >= 1 && next <= 3) trans[next - 1]++;
+      }
+    }
+    let best = 0;
+    if (trans[1] > trans[best]) best = 1;
+    if (trans[2] > trans[best]) best = 2;
+    if (trans[best] > 0) return (best + 1) as 1 | 2 | 3;
+  }
+
+  let best = 0;
+  if (delays[1] > delays[best]) best = 1;
+  if (delays[2] > delays[best]) best = 2;
+  return (best + 1) as 1 | 2 | 3;
+}
+
+function selectAdaptiveTernaryMarket(
+  spinsNewestFirst: number[],
+  kind: 'dozen' | 'column',
+  marketKey: string
+): {
+  chosenIndex: 1 | 2 | 3;
+  secondIndex: 1 | 2 | 3;
+  strategyName: string;
+  backtestRatePct: number;
+  confidenceScore: number;
+  reasonSuffix: string;
+} {
+  const total = spinsNewestFirst.length;
+  const modes: Array<{ id: 0 | 1 | 2; name: string }> = [
+    { id: 0, name: 'Atraso' },
+    { id: 1, name: 'Quente (18g)' },
+    { id: 2, name: 'Transição Markov' },
+  ];
+  const getCat = kind === 'dozen' ? getDozenOf : getColumnOf;
+
+  const evalSteps = total >= 10 ? Math.min(34, total - 5) : 0;
+  let bestMode = modes[0];
+  let bestAdj = -1;
+  let bestRawPct = 32.43;
+
+  if (evalSteps >= 4) {
+    for (const m of modes) {
+      let hits = 0;
+      let attempts = 0;
+      let r10Hits = 0;
+      let r10Att = 0;
+      for (let t = 0; t < evalSteps; t++) {
+        const actual = getCat(spinsNewestFirst[t]);
+        const pred = predictTernaryStrategy(spinsNewestFirst, t + 1, kind, m.id);
+        attempts++;
+        const hit = actual === pred;
+        if (hit) hits++;
+        if (t < 10) {
+          r10Att++;
+          if (hit) r10Hits++;
+        }
+      }
+      const smoothed = (hits + 6 * 0.3243) / (attempts + 6);
+      const recentRate = r10Att > 0 ? r10Hits / r10Att : smoothed;
+      const combined = smoothed * 0.65 + recentRate * 0.35;
+      if (combined > bestAdj) {
+        bestAdj = combined;
+        bestMode = m;
+        bestRawPct = (hits / attempts) * 100;
+      }
+    }
+  }
+
+  const chosenIndex = predictTernaryStrategy(spinsNewestFirst, 0, kind, bestMode.id);
+
+  // Rank dos outros 2 para cobertura dupla (64.9%)
+  const counts = [0, 0, 0];
+  const delays = [0, 0, 0];
+  const found = [false, false, false];
+  for (let i = 0; i < total; i++) {
+    const c = getCat(spinsNewestFirst[i]);
+    if (c >= 1 && c <= 3) {
+      if (i < 24) counts[c - 1]++;
+      if (!found[c - 1]) {
+        delays[c - 1] = i;
+        found[c - 1] = true;
+      }
+    }
+  }
+  let secondIndex: 1 | 2 | 3 = chosenIndex === 1 ? 2 : 1;
+  let bestSecondScore = -1;
+  for (const idx of [1, 2, 3] as const) {
+    if (idx === chosenIndex) continue;
+    const sc = counts[idx - 1] * 1.1 + delays[idx - 1] * 0.5;
+    if (sc > bestSecondScore) {
+      bestSecondScore = sc;
+      secondIndex = idx;
+    }
+  }
+
+  const chosenDelay = found[chosenIndex - 1] ? delays[chosenIndex - 1] : total;
+  const sampleFactor = clamp(total / 36, 0.35, 1.0);
+  const wfEdge = bestRawPct - 32.43;
+  const confidenceScore = Math.round(
+    clamp((34 + chosenDelay * 4.4 + Math.max(-6, wfEdge * 1.3)) * sampleFactor, 16, 91)
+  );
+
+  return {
+    chosenIndex,
+    secondIndex,
+    strategyName: bestMode.name,
+    backtestRatePct: Number(bestRawPct.toFixed(1)),
+    confidenceScore,
+    reasonSuffix:
+      evalSteps >= 4
+        ? `${bestMode.name} (${bestRawPct.toFixed(0)}% em ${evalSteps}g) · ${chosenDelay}g atraso`
+        : `${chosenDelay} giros sem sair`,
+  };
+}
+
+function predictAnchorByMode(
+  spinsNewestFirst: number[],
+  startIdx: number,
+  mode: 0 | 1 | 2
+): { anchor: number; dominantJump: number | null } {
+  const total = spinsNewestFirst.length;
+  const last = startIdx < total ? spinsNewestFirst[startIdx] : 0;
+
+  if (mode === 0) {
+    // Kernel físico na roda com decaimento exponencial
+    const wheelScores = new Float64Array(37);
+    const limit = Math.min(total, startIdx + 36);
+    let weight = 1.0;
+    for (let i = startIdx; i < limit; i++) {
+      const n = spinsNewestFirst[i];
+      if (n >= 0 && n <= 36) {
+        const pos = WHEEL_POS[n];
+        wheelScores[n] += 1.35 * weight;
+        wheelScores[WHEEL_ORDER[(pos + 1) % 37]] += 0.65 * weight;
+        wheelScores[WHEEL_ORDER[(pos + 36) % 37]] += 0.65 * weight;
+        wheelScores[WHEEL_ORDER[(pos + 2) % 37]] += 0.28 * weight;
+        wheelScores[WHEEL_ORDER[(pos + 35) % 37]] += 0.28 * weight;
+      }
+      weight *= 0.92;
+    }
+    let bestNum = last;
+    let bestVal = -1;
+    for (let n = 0; n <= 36; n++) {
+      if (wheelScores[n] > bestVal) {
+        bestVal = wheelScores[n];
+        bestNum = n;
+      }
+    }
+    return { anchor: bestNum, dominantJump: null };
+  }
+
+  if (mode === 1) {
+    // Salto físico na roda (ritmo / assinatura do dealer)
+    const jumpScores = new Float64Array(37);
+    const limit = Math.min(total, startIdx + 70);
+    let weight = 1.0;
+    let pairs = 0;
+    for (let i = startIdx + 1; i < limit; i++) {
+      const prev = spinsNewestFirst[i];
+      const next = spinsNewestFirst[i - 1];
+      if (prev >= 0 && prev <= 36 && next >= 0 && next <= 36) {
+        const delta = (WHEEL_POS[next] - WHEEL_POS[prev] + 37) % 37;
+        jumpScores[delta] += 1.2 * weight;
+        jumpScores[(delta + 1) % 37] += 0.65 * weight;
+        jumpScores[(delta + 36) % 37] += 0.65 * weight;
+        jumpScores[(delta + 2) % 37] += 0.25 * weight;
+        jumpScores[(delta + 35) % 37] += 0.25 * weight;
+        pairs++;
+      }
+      weight *= 0.95;
+    }
+    if (pairs >= 4 && last >= 0 && last <= 36) {
+      let bestDelta = 0;
+      let bestScore = -1;
+      for (let d = 0; d < 37; d++) {
+        if (jumpScores[d] > bestScore) {
+          bestScore = jumpScores[d];
+          bestDelta = d;
+        }
+      }
+      const projectedPos = (WHEEL_POS[last] + bestDelta) % 37;
+      return { anchor: WHEEL_ORDER[projectedPos], dominantJump: bestDelta };
+    }
+  }
+
+  // Modo 2: Transição Markov do último número + vizinhos
+  const transScores = new Float64Array(37);
+  const limit = Math.min(total, startIdx + 120);
+  for (let i = startIdx + 1; i < limit; i++) {
+    if (spinsNewestFirst[i] === last) {
+      const next = spinsNewestFirst[i - 1];
+      if (next >= 0 && next <= 36) {
+        const pos = WHEEL_POS[next];
+        transScores[next] += 1.5;
+        transScores[WHEEL_ORDER[(pos + 1) % 37]] += 0.6;
+        transScores[WHEEL_ORDER[(pos + 36) % 37]] += 0.6;
+      }
+    }
+  }
+  let best = last;
+  let bestVal = 0;
+  for (let n = 0; n <= 36; n++) {
+    if (transScores[n] > bestVal) {
+      bestVal = transScores[n];
+      best = n;
+    }
+  }
+  if (bestVal > 0) return { anchor: best, dominantJump: null };
+  return predictAnchorByMode(spinsNewestFirst, startIdx, 0);
+}
+
 /**
- * Gera a sugestão para TODOS os campos da mesa usando um histórico (mais recente em index 0).
+ * Gera a sugestão adaptativa para TODOS os campos da mesa usando um histórico (mais recente em index 0).
  */
 export function computeFieldSuggestions(
   spinsNewestFirst: number[],
@@ -198,46 +681,73 @@ export function computeFieldSuggestions(
     .sort((a, b) => b.count - a.count)
     .slice(0, 4);
 
-  // Pontuação para número âncora + vizinhos
-  const recentWindow = spinsNewestFirst.slice(0, 20);
-  const scores = new Array<number>(37).fill(0);
-  recentWindow.forEach((num, idx) => {
-    const recencyWeight = (recentWindow.length - idx) / recentWindow.length;
-    scores[num] += 1.2 * recencyWeight;
-    for (const nb of getWheelNeighbors(num, 1)) {
-      scores[nb] += 0.35 * recencyWeight;
+  // 1) Seleção Walk-Forward para âncora e vizinhos ±2 (Kernel Roda vs Salto do Dealer vs Markov)
+  const wheelEvalSteps = total >= 12 ? Math.min(34, total - 7) : 0;
+  const wheelModes: Array<{ id: 0 | 1 | 2; name: string }> = [
+    { id: 0, name: 'Zona Quente da Roda' },
+    { id: 1, name: 'Salto Físico da Roda' },
+    { id: 2, name: 'Pós-Número (Markov)' },
+  ];
+  let bestWheelMode = wheelModes[0];
+  let bestWheelAdj = -1;
+  let bestWheelRawPct = 13.51;
+
+  if (wheelEvalSteps >= 4) {
+    for (const wm of wheelModes) {
+      let hits = 0;
+      let attempts = 0;
+      for (let t = 0; t < wheelEvalSteps; t++) {
+        const actual = spinsNewestFirst[t];
+        const pred = predictAnchorByMode(spinsNewestFirst, t + 1, wm.id);
+        const posA = WHEEL_POS[pred.anchor];
+        const posB = actual >= 0 && actual <= 36 ? WHEEL_POS[actual] : -99;
+        const diff = Math.abs(posA - posB);
+        const wheelDist = Math.min(diff, 37 - diff);
+        attempts++;
+        if (wheelDist <= 2) hits++;
+      }
+      const smoothed = (hits + 6 * 0.1351) / (attempts + 6);
+      if (smoothed > bestWheelAdj) {
+        bestWheelAdj = smoothed;
+        bestWheelMode = wm;
+        bestWheelRawPct = (hits / attempts) * 100;
+      }
     }
-  });
-  for (let n = 0; n <= 36; n++) {
-    scores[n] += transitions[n] * 1.6;
   }
 
-  let anchor = last;
-  let bestScore = -1;
-  for (let n = 0; n <= 36; n++) {
-    if (scores[n] > bestScore) {
-      bestScore = scores[n];
-      anchor = n;
-    }
-  }
-
+  const anchorRes = predictAnchorByMode(spinsNewestFirst, 0, bestWheelMode.id);
+  const anchor = anchorRes.anchor;
   const neighbors = getWheelNeighbors(anchor, 2);
 
-  // Setores físicos
+  // Detecta também o salto dominante atual para exibir na UI
+  const jumpRes = predictAnchorByMode(spinsNewestFirst, 0, 1);
+  const dominantWheelJump = jumpRes.dominantJump;
+
+  // 2) Setores físicos (avalia janela quente vs setor atrasado)
+  const recentWindow = spinsNewestFirst.slice(0, 24);
   const sectors = [
-    { name: 'Voisins du Zéro', numbers: VOISINS_NUMBERS },
-    { name: 'Tiers du Cylindre', numbers: TIERS_NUMBERS },
-    { name: 'Orphelins', numbers: ORPHELINS_NUMBERS },
+    { name: 'Voisins du Zéro', numbers: VOISINS_NUMBERS, set: VOISINS_SET },
+    { name: 'Tiers du Cylindre', numbers: TIERS_NUMBERS, set: TIERS_SET },
+    { name: 'Orphelins', numbers: ORPHELINS_NUMBERS, set: ORPHELINS_SET },
   ].map((s) => {
-    const set = new Set(s.numbers);
-    const hits = recentWindow.filter((n) => set.has(n)).length;
+    const hits = recentWindow.filter((n) => s.set.has(n)).length;
     const hitRatePct = recentWindow.length > 0 ? (hits / recentWindow.length) * 100 : 0;
-    return { ...s, hitRatePct, normalizedDensity: hits / s.numbers.length };
+    const expectedPct = (s.numbers.length / 37) * 100;
+    const delayIdx = spinsNewestFirst.findIndex((n) => s.set.has(n));
+    const delay = delayIdx === -1 ? total : delayIdx;
+    return {
+      name: s.name,
+      numbers: s.numbers,
+      hitRatePct,
+      expectedPct,
+      delay,
+      normalizedLift: hitRatePct - expectedPct + delay * 1.4,
+    };
   });
-  sectors.sort((a, b) => b.normalizedDensity - a.normalizedDensity);
+  sectors.sort((a, b) => b.normalizedLift - a.normalizedLift);
   const topSector = sectors[0];
 
-  // Dúzias (Blocos)
+  // 3) Dúzias e Colunas com seleção Walk-Forward adaptativa + Dupla Cobertura (64.9%)
   const dozens = ([1, 2, 3] as const).map((dz) => {
     const delayIdx = spinsNewestFirst.findIndex((n) => getDozenOf(n) === dz);
     const count = spinsNewestFirst.filter((n) => getDozenOf(n) === dz).length;
@@ -252,9 +762,14 @@ export function computeFieldSuggestions(
       count,
     };
   });
-  const delayedDozen = [...dozens].sort((a, b) => b.delay - a.delay)[0];
+  const dozenAdaptive = selectAdaptiveTernaryMarket(spinsNewestFirst, 'dozen', 'Dúzias (Blocos)');
+  const chosenDozen = dozens[dozenAdaptive.chosenIndex - 1];
+  const secondDozen = dozens[dozenAdaptive.secondIndex - 1];
+  const dualDozenLabel = `${Math.min(chosenDozen.index, secondDozen.index)}ª + ${Math.max(
+    chosenDozen.index,
+    secondDozen.index
+  )}ª Dúzia (64.9%)`;
 
-  // Colunas (2to1)
   const columns = ([1, 2, 3] as const).map((col) => {
     const delayIdx = spinsNewestFirst.findIndex((n) => getColumnOf(n) === col);
     const count = spinsNewestFirst.filter((n) => getColumnOf(n) === col).length;
@@ -265,58 +780,42 @@ export function computeFieldSuggestions(
       count,
     };
   });
-  const delayedColumn = [...columns].sort((a, b) => b.delay - a.delay)[0];
+  const colAdaptive = selectAdaptiveTernaryMarket(spinsNewestFirst, 'column', 'Colunas (2to1)');
+  const chosenColumn = columns[colAdaptive.chosenIndex - 1];
+  const secondColumn = columns[colAdaptive.secondIndex - 1];
+  const dualColumnLabel = `Col ${Math.min(chosenColumn.index, secondColumn.index)} + Col ${Math.max(
+    chosenColumn.index,
+    secondColumn.index
+  )} (64.9%)`;
 
-  // Análise de Cor (Vermelho vs Preto) - sequência atual e equilíbrio nos últimos 12 giros
-  const recent12 = spinsNewestFirst.slice(0, 12);
-  const red12 = recent12.filter((n) => getRouletteColor(n) === 'red').length;
-  const black12 = recent12.filter((n) => getRouletteColor(n) === 'black').length;
-  let redStreak = 0;
-  let blackStreak = 0;
-  for (const n of spinsNewestFirst) {
-    const c = getRouletteColor(n);
-    if (c === 'red' && blackStreak === 0) redStreak++;
-    else if (c === 'black' && redStreak === 0) blackStreak++;
-    else break;
-  }
+  // 4) Mercados Binários com Walk-Forward Adaptativo (Cor, Paridade, Força)
+  const colorSel = selectAdaptiveBinaryMarket(
+    spinsNewestFirst,
+    'color',
+    'Vermelho',
+    'Preto',
+    'Vermelho / Preto'
+  );
+  const suggestedColor: SuggestedColor = colorSel.chosenSide === 1 ? 'Vermelho' : 'Preto';
 
-  let suggestedColor: SuggestedColor = red12 <= black12 ? 'Vermelho' : 'Preto';
-  let colorReason = `Equilíbrio nos últimos 12 giros (${red12}V / ${black12}P)`;
-  if (redStreak >= 3) {
-    suggestedColor = 'Preto';
-    colorReason = `Sequência de ${redStreak} vermelhos seguidos`;
-  } else if (blackStreak >= 3) {
-    suggestedColor = 'Vermelho';
-    colorReason = `Sequência de ${blackStreak} pretos seguidos`;
-  }
+  const paritySel = selectAdaptiveBinaryMarket(
+    spinsNewestFirst,
+    'parity',
+    'Par',
+    'Ímpar',
+    'Par / Ímpar'
+  );
+  const suggestedParity: SuggestedParity = paritySel.chosenSide === 1 ? 'Par' : 'Ímpar';
 
-  // Análise de Paridade (Par vs Ímpar)
-  const even12 = recent12.filter((n) => n !== 0 && n % 2 === 0).length;
-  const odd12 = recent12.filter((n) => n !== 0 && n % 2 === 1).length;
-  let evenStreak = 0;
-  let oddStreak = 0;
-  for (const n of spinsNewestFirst) {
-    if (n === 0) break;
-    if (n % 2 === 0 && oddStreak === 0) evenStreak++;
-    else if (n % 2 === 1 && evenStreak === 0) oddStreak++;
-    else break;
-  }
-
-  let suggestedParity: SuggestedParity = even12 <= odd12 ? 'Par' : 'Ímpar';
-  let parityReason = `Frequência recente (${even12} Par / ${odd12} Ímp)`;
-  if (evenStreak >= 3) {
-    suggestedParity = 'Ímpar';
-    parityReason = `Sequência de ${evenStreak} pares seguidos`;
-  } else if (oddStreak >= 3) {
-    suggestedParity = 'Par';
-    parityReason = `Sequência de ${oddStreak} ímpares seguidos`;
-  }
-
-  // Análise de Força / Metade (1-18 vs 19-36)
-  const low12 = recent12.filter((n) => n >= 1 && n <= 18).length;
-  const high12 = recent12.filter((n) => n >= 19 && n <= 36).length;
-  const suggestedHalf: SuggestedHalf = low12 <= high12 ? '1–18 (Baixo)' : '19–36 (Alto)';
-  const halfReason = `Distribuição recente (${low12} Baixos / ${high12} Altos)`;
+  const halfSel = selectAdaptiveBinaryMarket(
+    spinsNewestFirst,
+    'half',
+    '1–18 (Baixo)',
+    '19–36 (Alto)',
+    '1–18 / 19–36'
+  );
+  const suggestedHalf: SuggestedHalf =
+    halfSel.chosenSide === 1 ? '1–18 (Baixo)' : '19–36 (Alto)';
 
   const hotNumbers = Array.from({ length: 37 }, (_, n) => ({
     number: n,
@@ -333,35 +832,92 @@ export function computeFieldSuggestions(
     .sort((a, b) => a.count - b.count)
     .slice(0, 6);
 
+  // Fichas sugeridas mesclando âncora ±2 + salto físico + transições aprendidas
   let suggestedChips: number[];
   if (profile === 'neighbors') {
+    const jumpAnchor = jumpRes.anchor;
+    const extraJump = getWheelNeighbors(jumpAnchor, 1);
     suggestedChips = Array.from(
-      new Set([...neighbors, ...learnedFollowups.slice(0, 2).map((x) => x.number)])
-    );
+      new Set([
+        ...neighbors,
+        ...learnedFollowups.slice(0, 2).map((x) => x.number),
+        ...extraJump.slice(0, 2),
+      ])
+    ).slice(0, 8);
   } else if (profile === 'sectors') {
     suggestedChips = topSector.numbers.slice(0, 8);
   } else {
     const hotTop = hotNumbers.slice(0, 3).map((x) => x.number);
-    suggestedChips = Array.from(new Set([...neighbors.slice(0, 3), ...hotTop, 0]));
+    suggestedChips = Array.from(new Set([...neighbors.slice(0, 4), ...hotTop, 0])).slice(0, 8);
   }
+
+  const sampleFactor = clamp(total / 36, 0.35, 1.0);
+  const wheelConfidence = Math.round(
+    clamp((34 + (bestWheelRawPct - 13.51) * 1.9 + learnedFollowups.length * 4) * sampleFactor, 18, 90)
+  );
+  const sectorConfidence = Math.round(
+    clamp((36 + (topSector.hitRatePct - topSector.expectedPct) * 1.5 + topSector.delay * 2.5) * sampleFactor, 18, 88)
+  );
+
+  const fieldMeta: FieldPredictionMeta[] = [
+    colorSel.meta,
+    paritySel.meta,
+    halfSel.meta,
+    {
+      marketKey: 'Dúzias (Blocos)',
+      strategyLabel: `${dozenAdaptive.strategyName} → ${chosenDozen.label}`,
+      backtestRatePct: dozenAdaptive.backtestRatePct,
+      expectedPct: 32.43,
+      confidenceScore: dozenAdaptive.confidenceScore,
+      confidenceTier: tierFromScore(dozenAdaptive.confidenceScore),
+    },
+    {
+      marketKey: 'Colunas (2to1)',
+      strategyLabel: `${colAdaptive.strategyName} → ${chosenColumn.label}`,
+      backtestRatePct: colAdaptive.backtestRatePct,
+      expectedPct: 32.43,
+      confidenceScore: colAdaptive.confidenceScore,
+      confidenceTier: tierFromScore(colAdaptive.confidenceScore),
+    },
+    {
+      marketKey: 'Setor da Roda',
+      strategyLabel: `Densidade/Atraso → ${topSector.name}`,
+      backtestRatePct: Number(topSector.hitRatePct.toFixed(1)),
+      expectedPct: Number(topSector.expectedPct.toFixed(1)),
+      confidenceScore: sectorConfidence,
+      confidenceTier: tierFromScore(sectorConfidence),
+    },
+    {
+      marketKey: 'Vizinhos (±2)',
+      strategyLabel: `${bestWheelMode.name} → Âncora ${anchor}`,
+      backtestRatePct: Number(bestWheelRawPct.toFixed(1)),
+      expectedPct: 13.51,
+      confidenceScore: wheelConfidence,
+      confidenceTier: tierFromScore(wheelConfidence),
+    },
+  ];
 
   return {
     suggestions: {
       color: suggestedColor,
-      colorReason,
+      colorReason: colorSel.reason,
       parity: suggestedParity,
-      parityReason,
+      parityReason: paritySel.reason,
       half: suggestedHalf,
-      halfReason,
-      dozenIndex: delayedDozen.index,
-      dozenLabel: delayedDozen.label,
-      dozenReason: `${delayedDozen.delay} giros sem sair`,
-      columnIndex: delayedColumn.index,
-      columnLabel: delayedColumn.label,
-      columnReason: `${delayedColumn.delay} giros sem sair`,
+      halfReason: halfSel.reason,
+      dozenIndex: chosenDozen.index,
+      dozenLabel: chosenDozen.label,
+      dozenReason: dozenAdaptive.reasonSuffix,
+      columnIndex: chosenColumn.index,
+      columnLabel: chosenColumn.label,
+      columnReason: colAdaptive.reasonSuffix,
       anchorNumber: anchor,
       neighbors,
       sectorName: topSector.name,
+      dualDozenLabel,
+      dualColumnLabel,
+      dominantWheelJump,
+      fieldMeta,
     },
     suggestedChips,
     topSector: {
@@ -396,12 +952,12 @@ export function evaluateAccuracy(
     { market: 'Setor da Roda', hits: 0, misses: 0, attempts: 0, ratePct: 0, errorRatePct: 0, expectedRandomPct: 32.4 },
   ];
 
-  // Backtest imediato sobre o histórico já lido da mesa (até últimas 50 rodadas)
+  // Backtest imediato sobre o histórico já lido da mesa (até últimas 40 rodadas)
   let tableHistoryRounds = 0;
   let tableHistoryHits = 0;
   let tableHistoryAttempts = 0;
   if (learnedPriorSpinsNewestFirst.length >= 4) {
-    const tableChrono = [...learnedPriorSpinsNewestFirst.slice(0, 50)].reverse();
+    const tableChrono = [...learnedPriorSpinsNewestFirst.slice(0, 40)].reverse();
     for (let i = 1; i < tableChrono.length; i++) {
       const priorNewestFirst = tableChrono.slice(0, i).reverse();
       const { suggestions, topSector } = computeFieldSuggestions(priorNewestFirst, profile);
@@ -451,8 +1007,8 @@ export function evaluateAccuracy(
     };
   }
 
-  // Ordem cronológica da sessão atual: oldest -> newest (avalia últimas 250 rodadas)
-  const boundedSession = sessionSpinsNewestFirst.slice(0, 250);
+  // Ordem cronológica da sessão atual: oldest -> newest (avalia últimas 200 rodadas)
+  const boundedSession = sessionSpinsNewestFirst.slice(0, 200);
   const sessionChronological = [...boundedSession].reverse();
 
   const marketStats = [
@@ -472,9 +1028,8 @@ export function evaluateAccuracy(
     const combinedPriorNewestFirst = [
       ...priorSessionNewestFirst,
       ...learnedPriorSpinsNewestFirst,
-    ].slice(0, 300);
+    ].slice(0, 200);
 
-    // Se ainda não existia nenhum giro prévio (nem na mesa/backup), o primeiro giro apenas inicia a leitura
     if (combinedPriorNewestFirst.length === 0) {
       continue;
     }

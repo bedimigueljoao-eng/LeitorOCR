@@ -1,4 +1,10 @@
-import { getRouletteColor, WHEEL_ORDER } from '../../utils/rouletteEngine';
+import {
+  computeFieldSuggestions,
+  getColumnOf,
+  getDozenOf,
+  getRouletteColor,
+  WHEEL_ORDER,
+} from '../../utils/rouletteEngine';
 import type { BacBoRoundRecord } from '../bacbo';
 import type { AviatorRoundRecord } from '../aviator';
 
@@ -312,13 +318,26 @@ export function evaluateStrategySignals(params: {
   const signals: StrategySignal[] = [];
 
   if (params.game === 'roulette') {
+    const adaptive = computeFieldSuggestions(params.rouletteNewestFirst, 'neighbors');
+    const metaMap = new Map(
+      (adaptive.suggestions.fieldMeta ?? []).map((m) => [m.marketKey, m])
+    );
+
     const red = obs.metrics.find((m) => m.label === 'Vermelho')!;
     const black = obs.metrics.find((m) => m.label === 'Preto')!;
-    const dominantColor = red.currentDelay >= black.currentDelay ? 'Vermelho' : 'Preto';
-    const colorDelay = Math.max(red.currentDelay, black.currentDelay);
+    const dominantColor = adaptive.suggestions.color;
+    const colorDelay = dominantColor === 'Vermelho' ? red.currentDelay : black.currentDelay;
     const colorObs = dominantColor === 'Vermelho' ? red.pct : black.pct;
+    const colorMeta = metaMap.get('Vermelho / Preto');
     const colorScore = Math.round(
-      clamp((34 + colorDelay * 7 + Math.max(0, 48.65 - colorObs) * 1.1) * sampleFactor * ocrFactor, 15, 92)
+      clamp(
+        ((colorMeta?.confidenceScore ?? 45) * 0.72 +
+          Math.max(0, (colorMeta?.backtestRatePct ?? 48.65) - 44) * 1.4 +
+          colorDelay * 2.4) *
+          ocrFactor,
+        15,
+        94
+      )
     );
 
     signals.push({
@@ -333,16 +352,24 @@ export function evaluateStrategySignals(params: {
       delayRounds: colorDelay,
       observedPct: colorObs,
       expectedPct: 48.65,
-      statisticalBasis: `${dominantColor} ausente há ${colorDelay} giros (${colorObs}% nos últimos ${n}).`,
+      statisticalBasis: `${adaptive.suggestions.colorReason} · ${dominantColor} (${colorDelay}g atraso).`,
     });
 
     const even = obs.metrics.find((m) => m.label.startsWith('Par'))!;
     const odd = obs.metrics.find((m) => m.label.startsWith('Ímpar'))!;
-    const domParity = even.currentDelay >= odd.currentDelay ? 'Par' : 'Ímpar';
-    const parDelay = Math.max(even.currentDelay, odd.currentDelay);
+    const domParity = adaptive.suggestions.parity;
+    const parDelay = domParity === 'Par' ? even.currentDelay : odd.currentDelay;
     const parObs = domParity === 'Par' ? even.pct : odd.pct;
+    const parMeta = metaMap.get('Par / Ímpar');
     const parScore = Math.round(
-      clamp((32 + parDelay * 7 + Math.max(0, 48.65 - parObs)) * sampleFactor * ocrFactor, 15, 90)
+      clamp(
+        ((parMeta?.confidenceScore ?? 44) * 0.72 +
+          Math.max(0, (parMeta?.backtestRatePct ?? 48.65) - 44) * 1.4 +
+          parDelay * 2.4) *
+          ocrFactor,
+        15,
+        93
+      )
     );
 
     signals.push({
@@ -357,60 +384,125 @@ export function evaluateStrategySignals(params: {
       delayRounds: parDelay,
       observedPct: parObs,
       expectedPct: 48.65,
-      statisticalBasis: `${domParity} com atraso de ${parDelay} giros (${parObs}% em ${n} giros).`,
+      statisticalBasis: `${adaptive.suggestions.parityReason} · ${domParity} (${parDelay}g atraso).`,
     });
 
-    const dozens = obs.metrics.filter((m) => m.label.includes('Dúzia'));
-    const topDozen = [...dozens].sort((a, b) => b.currentDelay - a.currentDelay)[0];
-    if (topDozen) {
-      const dozScore = Math.round(
-        clamp((28 + topDozen.currentDelay * 4.8 + Math.max(0, 32.43 - topDozen.pct)) * sampleFactor * ocrFactor, 12, 88)
-      );
-      signals.push({
-        id: 'roulette-dozen',
-        game: 'roulette',
-        market: 'Dúzia em Atraso',
-        direction: topDozen.label,
-        houseEdgePct: 2.7,
-        score: dozScore,
-        confidenceTier: classifyConfidence(dozScore),
-        sampleSize: n,
-        delayRounds: topDozen.currentDelay,
-        observedPct: topDozen.pct,
-        expectedPct: 32.43,
-        statisticalBasis: `${topDozen.label} há ${topDozen.currentDelay} giros sem sair (${topDozen.pct}% em ${n}).`,
-      });
-    }
-
-    const head = params.rouletteNewestFirst[0];
-    const headIdx = WHEEL_ORDER.indexOf(head);
-    const wheelNeighbors =
-      headIdx >= 0
-        ? [-2, -1, 0, 1, 2].map((off) => WHEEL_ORDER[(headIdx + off + WHEEL_ORDER.length) % WHEEL_ORDER.length])
-        : [];
-    const sectors = obs.metrics.filter(
-      (m) => m.label.includes('Voisins') || m.label.includes('Tiers') || m.label.includes('Orphelins')
+    const halfMeta = metaMap.get('1–18 / 19–36');
+    const domHalf = adaptive.suggestions.half;
+    const halfCount = params.rouletteNewestFirst
+      .slice(0, 80)
+      .filter((num) => num !== 0 && (domHalf.startsWith('1–18') ? num <= 18 : num >= 19)).length;
+    const halfObs = Number(((halfCount / n) * 100).toFixed(1));
+    const halfDelayIdx = params.rouletteNewestFirst.findIndex(
+      (num) => num !== 0 && (domHalf.startsWith('1–18') ? num <= 18 : num >= 19)
     );
-    const hotSector = [...sectors].sort((a, b) => (b.pct - b.expectedPct) - (a.pct - a.expectedPct))[0];
-    if (hotSector) {
-      const secScore = Math.round(
-        clamp((30 + (hotSector.pct - hotSector.expectedPct) * 1.8) * sampleFactor * ocrFactor, 12, 82)
-      );
-      signals.push({
-        id: 'roulette-sector',
-        game: 'roulette',
-        market: 'Setor da Roda + Vizinhos ±2',
-        direction: `${hotSector.label} · [${wheelNeighbors.join(', ')}]`,
-        houseEdgePct: 2.7,
-        score: secScore,
-        confidenceTier: classifyConfidence(secScore),
-        sampleSize: n,
-        delayRounds: hotSector.currentDelay,
-        observedPct: hotSector.pct,
-        expectedPct: hotSector.expectedPct,
-        statisticalBasis: `Setor ${hotSector.label} a ${hotSector.pct}% (base ${hotSector.expectedPct}%), âncora ${head}.`,
-      });
-    }
+    const halfDelay = halfDelayIdx === -1 ? n : halfDelayIdx;
+    const halfScore = Math.round(
+      clamp(
+        ((halfMeta?.confidenceScore ?? 42) * 0.72 +
+          Math.max(0, (halfMeta?.backtestRatePct ?? 48.65) - 44) * 1.4 +
+          halfDelay * 2.2) *
+          ocrFactor,
+        15,
+        92
+      )
+    );
+
+    signals.push({
+      id: 'roulette-half',
+      game: 'roulette',
+      market: 'Força (1–18 / 19–36)',
+      direction: domHalf,
+      houseEdgePct: 2.7,
+      score: halfScore,
+      confidenceTier: classifyConfidence(halfScore),
+      sampleSize: n,
+      delayRounds: halfDelay,
+      observedPct: halfObs,
+      expectedPct: 48.65,
+      statisticalBasis: `${adaptive.suggestions.halfReason} · ${domHalf}.`,
+    });
+
+    const chosenDozen = adaptive.dozens[adaptive.suggestions.dozenIndex - 1];
+    const dozMeta = metaMap.get('Dúzias (Blocos)');
+    const dozObs = Number(((chosenDozen.count / Math.max(1, params.rouletteNewestFirst.length)) * 100).toFixed(1));
+    const dozScore = Math.round(
+      clamp(
+        ((dozMeta?.confidenceScore ?? 40) * 0.74 +
+          Math.max(0, (dozMeta?.backtestRatePct ?? 32.43) - 30) * 1.5 +
+          chosenDozen.delay * 1.8) *
+          ocrFactor,
+        12,
+        90
+      )
+    );
+    signals.push({
+      id: 'roulette-dozen',
+      game: 'roulette',
+      market: 'Dúzia Adaptativa',
+      direction: chosenDozen.label,
+      houseEdgePct: 2.7,
+      score: dozScore,
+      confidenceTier: classifyConfidence(dozScore),
+      sampleSize: n,
+      delayRounds: chosenDozen.delay,
+      observedPct: dozObs,
+      expectedPct: 32.43,
+      statisticalBasis: `${adaptive.suggestions.dozenReason} · Dupla: ${adaptive.suggestions.dualDozenLabel}.`,
+    });
+
+    const chosenColumn = adaptive.columns[adaptive.suggestions.columnIndex - 1];
+    const colMeta = metaMap.get('Colunas (2to1)');
+    const colObs = Number(((chosenColumn.count / Math.max(1, params.rouletteNewestFirst.length)) * 100).toFixed(1));
+    const colScore = Math.round(
+      clamp(
+        ((colMeta?.confidenceScore ?? 40) * 0.74 +
+          Math.max(0, (colMeta?.backtestRatePct ?? 32.43) - 30) * 1.5 +
+          chosenColumn.delay * 1.8) *
+          ocrFactor,
+        12,
+        90
+      )
+    );
+    signals.push({
+      id: 'roulette-column',
+      game: 'roulette',
+      market: 'Coluna Adaptativa',
+      direction: chosenColumn.label,
+      houseEdgePct: 2.7,
+      score: colScore,
+      confidenceTier: classifyConfidence(colScore),
+      sampleSize: n,
+      delayRounds: chosenColumn.delay,
+      observedPct: colObs,
+      expectedPct: 32.43,
+      statisticalBasis: `${adaptive.suggestions.columnReason} · Dupla: ${adaptive.suggestions.dualColumnLabel}.`,
+    });
+
+    const secMeta = metaMap.get('Setor da Roda');
+    const secScore = Math.round(
+      clamp(
+        ((secMeta?.confidenceScore ?? 38) * 0.78 +
+          Math.max(0, adaptive.topSector.hitRatePct - (secMeta?.expectedPct ?? 32.43)) * 1.1) *
+          ocrFactor,
+        12,
+        85
+      )
+    );
+    signals.push({
+      id: 'roulette-sector',
+      game: 'roulette',
+      market: 'Setor da Roda + Vizinhos ±2',
+      direction: `${adaptive.topSector.name} · [${adaptive.suggestions.neighbors.join(', ')}]`,
+      houseEdgePct: 2.7,
+      score: secScore,
+      confidenceTier: classifyConfidence(secScore),
+      sampleSize: n,
+      delayRounds: 0,
+      observedPct: Number(adaptive.topSector.hitRatePct.toFixed(1)),
+      expectedPct: secMeta?.expectedPct ?? 32.43,
+      statisticalBasis: `Setor ${adaptive.topSector.name} (${adaptive.topSector.hitRatePct.toFixed(0)}%) · Âncora ${adaptive.suggestions.anchorNumber}.`,
+    });
   } else if (params.game === 'bacbo') {
     const pMet = obs.metrics.find((m) => m.label.startsWith('Player'))!;
     const bMet = obs.metrics.find((m) => m.label.startsWith('Banker'))!;
@@ -641,11 +733,24 @@ function didRouletteNumberHitMasterBet(
     if (actual === 0) return false;
     return direction === 'Par' ? actual % 2 === 0 : actual % 2 === 1;
   }
+  if (market.includes('Força') || market.includes('1–18') || direction.includes('1–18') || direction.includes('19–36')) {
+    if (actual === 0) return false;
+    return direction.startsWith('1–18') ? actual <= 18 : actual >= 19;
+  }
   if (market.includes('Dúzia')) {
     if (actual === 0) return false;
-    if (direction.startsWith('1ª')) return actual >= 1 && actual <= 12;
-    if (direction.startsWith('2ª')) return actual >= 13 && actual <= 24;
-    if (direction.startsWith('3ª')) return actual >= 25 && actual <= 36;
+    const dz = getDozenOf(actual);
+    if (direction.startsWith('1ª')) return dz === 1;
+    if (direction.startsWith('2ª')) return dz === 2;
+    if (direction.startsWith('3ª')) return dz === 3;
+    return false;
+  }
+  if (market.includes('Coluna')) {
+    if (actual === 0) return false;
+    const col = getColumnOf(actual);
+    if (direction.includes('1')) return col === 1;
+    if (direction.includes('2')) return col === 2;
+    if (direction.includes('3')) return col === 3;
     return false;
   }
   if (market.includes('Setor') || market.includes('Vizinhos')) {

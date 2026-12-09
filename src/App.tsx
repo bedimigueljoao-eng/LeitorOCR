@@ -228,6 +228,23 @@ export default function App() {
 
   const { fieldSuggestions, accuracy } = analysis;
 
+  const fieldMetaMap = useMemo(() => {
+    const map = new Map<
+      string,
+      NonNullable<typeof fieldSuggestions.fieldMeta>[number]
+    >();
+    for (const item of fieldSuggestions.fieldMeta ?? []) {
+      map.set(item.marketKey, item);
+    }
+    return map;
+  }, [fieldSuggestions.fieldMeta]);
+
+  const topMarketSignals = useMemo(() => {
+    return [...(fieldSuggestions.fieldMeta ?? [])]
+      .sort((a, b) => b.confidenceScore - a.confidenceScore)
+      .slice(0, 3);
+  }, [fieldSuggestions.fieldMeta]);
+
   const lastRoundMap = useMemo(() => {
     const map = new Map<string, { predicted: string; actual: string; hit: boolean }>();
     if (accuracy.lastRound) {
@@ -438,6 +455,25 @@ export default function App() {
             <p className="text-xs text-slate-400">
               {activeMasterBet.bankrollBlockedReason || activeMasterBet.rationale}
             </p>
+            {topMarketSignals.length > 0 && activeMasterBet.sampleSize >= 4 && (
+              <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-400">Melhores agora:</span>
+                {topMarketSignals.map((sig) => (
+                  <span
+                    key={sig.marketKey}
+                    className={`rounded border px-2 py-0.5 font-mono ${
+                      sig.confidenceTier === 'Alta'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : sig.confidenceTier === 'Média'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                        : 'border-slate-700 bg-slate-800/70 text-slate-300'
+                    }`}
+                  >
+                    {sig.strategyLabel} ({sig.confidenceScore}/100)
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 font-mono tabular-nums">
@@ -458,6 +494,9 @@ export default function App() {
               </strong>
             </div>
           </div>
+        </div>
+        <div className="mt-2 pt-2 border-t border-slate-800/70 text-[11px] text-slate-400">
+          {activeMasterBet.disclaimer}
         </div>
       </section>
     );
@@ -1175,7 +1214,11 @@ export default function App() {
                           : 'Aguardando mesa...',
                       reason:
                         combinedSpins.length > 0
-                          ? fieldSuggestions.dozenReason
+                          ? `${fieldSuggestions.dozenReason}${
+                              fieldSuggestions.dualDozenLabel
+                                ? ` · Segura: ${fieldSuggestions.dualDozenLabel}`
+                                : ''
+                            }`
                           : 'Sem giros na base',
                       valueClass:
                         combinedSpins.length > 0
@@ -1191,7 +1234,11 @@ export default function App() {
                           : 'Aguardando mesa...',
                       reason:
                         combinedSpins.length > 0
-                          ? fieldSuggestions.columnReason
+                          ? `${fieldSuggestions.columnReason}${
+                              fieldSuggestions.dualColumnLabel
+                                ? ` · Segura: ${fieldSuggestions.dualColumnLabel}`
+                                : ''
+                            }`
                           : 'Sem giros na base',
                       valueClass:
                         combinedSpins.length > 0
@@ -1207,7 +1254,7 @@ export default function App() {
                           : 'Aguardando mesa...',
                       reason:
                         combinedSpins.length > 0
-                          ? `${analysis.recommendedSector.hitRatePct.toFixed(0)}% nos últimos 20 giros`
+                          ? `${analysis.recommendedSector.hitRatePct.toFixed(0)}% nos últimos 24 giros`
                           : 'Sem giros na base',
                       valueClass:
                         combinedSpins.length > 0
@@ -1226,7 +1273,11 @@ export default function App() {
                           : 'Aguardando mesa...',
                       reason:
                         combinedSpins.length > 0
-                          ? `Setor: ${fieldSuggestions.sectorName}`
+                          ? `Setor: ${fieldSuggestions.sectorName}${
+                              typeof fieldSuggestions.dominantWheelJump === 'number'
+                                ? ` · Salto +${fieldSuggestions.dominantWheelJump}`
+                                : ''
+                            }`
                           : 'Sem giros na base',
                       valueClass:
                         combinedSpins.length > 0
@@ -1236,6 +1287,7 @@ export default function App() {
                   ].map((card) => {
                     const lastEval = lastRoundMap.get(card.marketKey);
                     const rateStat = marketRateMap.get(card.marketKey);
+                    const meta = fieldMetaMap.get(card.marketKey);
                     const hasAttempts = Boolean(rateStat && rateStat.attempts > 0);
                     return (
                       <div
@@ -1243,8 +1295,21 @@ export default function App() {
                         className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="text-xs text-slate-400">{card.title}</div>
+                          <div className="text-xs text-slate-400 truncate">{card.title}</div>
                           <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] tabular-nums">
+                            {combinedSpins.length >= 4 && meta && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  meta.confidenceTier === 'Alta'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : meta.confidenceTier === 'Média'
+                                    ? 'bg-amber-500/15 text-amber-300'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {meta.confidenceTier}
+                              </span>
+                            )}
                             {lastEval && (
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -1276,7 +1341,9 @@ export default function App() {
                           <span className={card.valueClass}>{card.value}</span>
                         </div>
                         <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-400">
-                          <span className="truncate">{card.reason}</span>
+                          <span className="truncate" title={card.reason}>
+                            {card.reason}
+                          </span>
                           {hasAttempts && rateStat && (
                             <span className="font-mono text-[11px] tabular-nums shrink-0 text-slate-300">
                               {rateStat.hits}✓ / {rateStat.misses}✕
@@ -1495,9 +1562,14 @@ export default function App() {
 
               <div className="lg:col-span-5 space-y-5">
                 <div className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
-                  <h2 className="text-base font-semibold text-slate-100">
-                    Gestão de Banca (AOA)
-                  </h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold text-slate-100">
+                      Gestão de Banca (AOA)
+                    </h2>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      Unidade: {((bankrollAoa * bankrollPolicy.unitPct) / 100).toFixed(1)} AOA ({bankrollPolicy.unitPct}%)
+                    </span>
+                  </div>
                   <div>
                     <label className="block text-xs text-slate-400 mb-1">
                       Banca atual (AOA)
@@ -1530,6 +1602,83 @@ export default function App() {
                           {v}
                         </button>
                       ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Unidade %
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0.5}
+                        max={10}
+                        value={bankrollPolicy.unitPct}
+                        onChange={(e) => {
+                          const val = Math.max(0.5, Math.min(10, Number(e.target.value) || 2));
+                          setBankrollPolicy((prev) => {
+                            const next = { ...prev, unitPct: val };
+                            try {
+                              localStorage.setItem(STORAGE_KEY_UNIFIED_POLICY, JSON.stringify(next));
+                            } catch {
+                              // ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Stop-Loss %
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min={5}
+                        max={60}
+                        value={bankrollPolicy.dailyStopLossPct}
+                        onChange={(e) => {
+                          const val = Math.max(5, Math.min(60, Number(e.target.value) || 15));
+                          setBankrollPolicy((prev) => {
+                            const next = { ...prev, dailyStopLossPct: val };
+                            try {
+                              localStorage.setItem(STORAGE_KEY_UNIFIED_POLICY, JSON.stringify(next));
+                            } catch {
+                              // ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs text-red-300 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Stop-Win %
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min={5}
+                        max={100}
+                        value={bankrollPolicy.dailyStopWinPct}
+                        onChange={(e) => {
+                          const val = Math.max(5, Math.min(100, Number(e.target.value) || 25));
+                          setBankrollPolicy((prev) => {
+                            const next = { ...prev, dailyStopWinPct: val };
+                            try {
+                              localStorage.setItem(STORAGE_KEY_UNIFIED_POLICY, JSON.stringify(next));
+                            } catch {
+                              // ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0B0F17] px-2.5 py-1.5 font-mono text-xs text-emerald-300 focus:border-emerald-500 focus:outline-none"
+                      />
                     </div>
                   </div>
                 </div>

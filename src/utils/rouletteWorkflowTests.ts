@@ -68,6 +68,37 @@ export function runRouletteWorkflowTests(): { passed: number; failed: number } {
     }
   });
 
+  check('3. Adaptive walk-forward detects wheel jump & exposes confidence metadata + dual coverage', () => {
+    // Sequence with repeated clockwise wheel jump (+5) and red/black trend
+    const wheelOrder = [
+      0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10,
+      5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26,
+    ];
+    const chrono: number[] = [];
+    let pos = 1;
+    for (let i = 0; i < 60; i++) {
+      chrono.push(wheelOrder[pos]);
+      pos = (pos + 5) % wheelOrder.length;
+    }
+    const newestFirst = [...chrono].reverse();
+    const analysis = analyzeSpins(newestFirst.slice(0, 10), 'neighbors', 1000, 10, newestFirst.slice(10));
+
+    assert.ok(analysis.fieldSuggestions.fieldMeta && analysis.fieldSuggestions.fieldMeta.length === 7);
+    assert.ok(analysis.fieldSuggestions.dualDozenLabel?.includes('Dúzia'));
+    assert.ok(analysis.fieldSuggestions.dualColumnLabel?.includes('Col'));
+    assert.equal(analysis.fieldSuggestions.dominantWheelJump, 5);
+  });
+
+  check('4. Full walk-forward evaluation on 150 prior + 60 session spins runs under 150ms', () => {
+    const prior150 = Array.from({ length: 150 }, (_, i) => (i * 11 + 2) % 37);
+    const sess60 = Array.from({ length: 60 }, (_, i) => (i * 13 + 7) % 37);
+    const t0 = Date.now();
+    const res = analyzeSpins(sess60, 'neighbors', 1000, 10, prior150);
+    const elapsed = Date.now() - t0;
+    assert.equal(res.accuracy.evaluatedRounds, 60);
+    assert.ok(elapsed < 150, `Expected <150ms, took ${elapsed}ms`);
+  });
+
   console.log(`Roulette Workflow Tests: ${passed} passed, ${failed} failed`);
   return { passed, failed };
 }
