@@ -380,7 +380,16 @@ export function scanBacBoBeadPlateCanvasData(
         for (let x = x0; x <= x1; x += sx) {
           totalSamples++;
           const idx = (y * width + x) * 4;
-          const out = classifyBacBoPixelHsv(data[idx], data[idx + 1], data[idx + 2]);
+          const rVal = data[idx];
+          const gVal = data[idx + 1];
+          const bVal = data[idx + 2];
+          let out = classifyBacBoPixelHsv(rVal, gVal, bVal);
+          if (!out && whiteBgSamples >= 2) {
+            const [h, s, v] = rgbToHsv(rVal, gVal, bVal);
+            if (h >= 20 && h <= 64 && s >= 0.36 && v >= 0.5) {
+              out = 'T';
+            }
+          }
           if (out === 'P') votesP++;
           else if (out === 'B') votesB++;
           else if (out === 'T') votesT++;
@@ -418,11 +427,21 @@ async function fileToBase64DataUrl(file: File): Promise<string> {
   });
 }
 
+function parseJsonSafe(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('<')) return null;
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Scanner de imagem de Bead Plate Bac Bo para pré-carregar mesas ou prints:
- * - Recorte direto da grelha (0..100%) por padrão quando a imagem é um recorte horizontal
- * - Tenta extração completa (cores + números 2..12) via servidor Gemini se disponível,
- *   com fallback imediato para o motor local HSV 2D offline.
+ * - Suporta recorte apenas dos resultados anteriores OU print completo da mesa
+ * - Tenta extração via servidor Vision se disponível (browser/PC), com parse seguro sem nunca quebrar com HTML
+ * - Fallback imediato para o motor local HSV 2D offline (incluindo recorte automático inferior-esquerdo se necessário).
  */
 export async function scanBacBoScreenshotImage(
   file: File,
@@ -446,17 +465,16 @@ export async function scanBacBoScreenshotImage(
   ctx.drawImage(bitmap, 0, 0);
   bitmap.close();
 
-  const looksLikeCroppedPlate = canvas.width / Math.max(1, canvas.height) >= 2.1;
+  const looksLikeCroppedPlate = canvas.width / Math.max(1, canvas.height) >= 1.9;
   const useFullImage = options?.fullImage ?? looksLikeCroppedPlate;
 
   const topPct = useFullImage ? 0 : (options?.roiTopPct ?? 64);
-  const heightPct = useFullImage ? 100 : (options?.roiHeightPct ?? 26);
+  const heightPct = useFullImage ? 100 : (options?.roiHeightPct ?? 28);
 
   const topY = Math.max(0, Math.floor(canvas.height * (topPct / 100)));
   const cropH = Math.max(24, Math.min(canvas.height - topY, Math.floor(canvas.height * (heightPct / 100))));
   const imgData = ctx.getImageData(0, topY, canvas.width, cropH);
 
-  // Primeiro tenta leitura completa com totais (2..12) no backend se disponível (browser/PC)
   const shouldTryServer =
     options?.tryServerVision !== false &&
     typeof window !== 'undefined' &&
@@ -494,11 +512,12 @@ export async function scanBacBoScreenshotImage(
       clearTimeout(timer);
 
       if (res.ok) {
-        const json = (await res.json()) as {
+        const rawText = await res.text();
+        const json = parseJsonSafe(rawText) as {
           cellsChronological?: { outcome: BacBoOutcome; total: number | null }[];
           notes?: string;
-        };
-        if (Array.isArray(json.cellsChronological) && json.cellsChronological.length >= 4) {
+        } | null;
+        if (json && Array.isArray(json.cellsChronological) && json.cellsChronological.length >= 4) {
           const cells: BacBoScannedCell[] = json.cellsChronological.map((c, idx) => ({
             outcome: c.outcome,
             total: typeof c.total === 'number' && c.total >= 2 && c.total <= 12 ? c.total : null,
@@ -520,7 +539,30 @@ export async function scanBacBoScreenshotImage(
     }
   }
 
-  const cells = scanBacBoBeadPlateCanvasData(imgData.data, imgData.width, imgData.height);
+  let cells = scanBacBoBeadPlateCanvasData(imgData.data, imgData.width, imgData.height);
+
+  // Fallback automático: se o utilizador enviou captura completa com a opção de recorte ligada,
+  // tenta varrer o quadrante inferior-esquerdo (onde fica o Bead Plate na Kwanzabet) e a imagem inteira.
+  if (cells.length < 4 && canvas.width >= 200 && canvas.height >= 120) {
+    const quadW = Math.floor(canvas.width * 0.45);
+    const quadY = Math.floor(canvas.height * 0.62);
+    const quadH = Math.max(24, canvas.height - quadY - Math.floor(canvas.height * 0.04));
+    if (quadW >= 48 && quadH >= 24) {
+      const quadData = ctx.getImageData(0, quadY, quadW, quadH);
+      const quadCells = scanBacBoBeadPlateCanvasData(quadData.data, quadData.width, quadData.height);
+      if (quadCells.length > cells.length) {
+        cells = quadCells;
+      }
+    }
+    if (cells.length < 4 && !useFullImage) {
+      const fullData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const fullCells = scanBacBoBeadPlateCanvasData(fullData.data, fullData.width, fullData.height);
+      if (fullCells.length > cells.length) {
+        cells = fullCells;
+      }
+    }
+  }
+
   return {
     cells,
     outcomes: cells.map((c) => c.outcome),

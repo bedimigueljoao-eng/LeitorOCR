@@ -1,15 +1,29 @@
-import { evaluateCurrentConsensus } from './strategyEngine';
 import {
+  didBetOptionHit,
+  formatBetOptionShort,
+  formatOutcomeShort,
+} from './bacboHistory';
+import { ConsensusEvaluation, evaluateCurrentConsensus } from './strategyEngine';
+import {
+  BacBoBetOption,
   BacBoOutcome,
   BacBoRoundRecord,
-  BacBoSuggestion,
   BreakdownStat,
+  LastRoundEvaluation,
   StatisticsReport,
   StrategyPerformance,
+  SurfStatus,
 } from './types';
 
 function makeStat(label: string): BreakdownStat {
-  return { label, suggestions: 0, hits: 0, misses: 0, hitRatePct: 0 };
+  return {
+    label,
+    suggestions: 0,
+    hits: 0,
+    misses: 0,
+    hitRatePct: 0,
+    errorRatePct: 0,
+  };
 }
 
 function addOutcome(stat: BreakdownStat, hit: boolean): void {
@@ -17,24 +31,35 @@ function addOutcome(stat: BreakdownStat, hit: boolean): void {
   if (hit) stat.hits++;
   else stat.misses++;
   stat.hitRatePct = stat.suggestions > 0 ? (stat.hits / stat.suggestions) * 100 : 0;
+  stat.errorRatePct = stat.suggestions > 0 ? (stat.misses / stat.suggestions) * 100 : 0;
 }
 
 export function computeBacBoStatistics(
   rounds: BacBoRoundRecord[],
-  strategiesPerf: StrategyPerformance[]
+  strategiesPerf: StrategyPerformance[],
+  roundEvaluations?: ConsensusEvaluation[]
 ): StatisticsReport {
   const overall = makeStat('Desempenho Geral');
   const last50 = makeStat('Últimas 50 Sugestões');
   const last100 = makeStat('Últimas 100 Sugestões');
 
   const byOption: Record<BacBoOutcome, BreakdownStat> = {
-    P: makeStat('Player'),
-    B: makeStat('Banker'),
-    T: makeStat('Tie'),
+    P: makeStat('Azul (Jogador)'),
+    B: makeStat('Vermelho (Banca)'),
+    T: makeStat('Amarelo (Empate)'),
   };
 
-  const duringBankerRun = makeStat('Durante Corridas Banker');
-  const duringPlayerRun = makeStat('Durante Corridas Player');
+  const byBetOption: Record<BacBoBetOption, BreakdownStat> = {
+    P: makeStat('Azul (Jogador)'),
+    B: makeStat('Vermelho (Banca)'),
+    T: makeStat('Amarelo (Empate)'),
+    PT: makeStat('Dupla: Azul + Amarelo'),
+    BT: makeStat('Dupla: Vermelho + Amarelo'),
+    NONE: makeStat('Aguardar'),
+  };
+
+  const duringBankerRun = makeStat('Durante Corridas Vermelho');
+  const duringPlayerRun = makeStat('Durante Corridas Azul');
 
   const len2 = makeStat('Corridas 2x');
   const len3 = makeStat('Corridas 3x');
@@ -42,47 +67,78 @@ export function computeBacBoStatistics(
   const len5Plus = makeStat('Corridas 5x+');
 
   const patternCategories = [
+    'Surf',
+    'Quebra de Surf',
     'Ping-Pong',
     'Padrão 2-1',
     'Repetição',
     'Alternância',
+    'Aprendizagem',
     'Padrões de Linha',
     'Padrões de Totais',
   ];
   const byPatternMap = new Map<string, BreakdownStat>();
   for (const cat of patternCategories) byPatternMap.set(cat, makeStat(cat));
 
-  const evaluatedEvents: { suggestion: BacBoOutcome; hit: boolean }[] = [];
+  const evaluatedEvents: { bet: BacBoBetOption; hit: boolean }[] = [];
+  const evalHistory: LastRoundEvaluation[] = [];
 
   for (let i = 0; i < rounds.length; i++) {
     const r = rounds[i];
     const prefix = rounds.slice(0, i);
 
-    // Regra estrita: usa o snapshot gravado ANTES da rodada se existir; senão calcula walk-forward sem alterar passado
-    let suggestion: BacBoSuggestion = 'NONE';
+    let betOption: BacBoBetOption = 'NONE';
     let patternTags: string[] = [];
+    let surfStatus: SurfStatus = 'SEM_SURF';
 
     if (r.predictionBefore) {
-      suggestion = r.predictionBefore.suggestion;
-      patternTags = r.predictionBefore.detectedPatterns;
+      betOption =
+        r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE';
+      patternTags = r.predictionBefore.detectedPatterns ?? [];
+      surfStatus = r.predictionBefore.surfStatus ?? 'SEM_SURF';
     } else if (i >= 8) {
-      const evalPrev = evaluateCurrentConsensus(prefix);
-      suggestion = evalPrev.finalSuggestion;
+      const evalPrev = roundEvaluations?.[i] ?? evaluateCurrentConsensus(prefix);
+      betOption = evalPrev.recommendedBet;
       patternTags = evalPrev.signals
-        .filter((s) => s.active && s.suggestion === suggestion)
+        .filter((s) => s.active && s.suggestion === evalPrev.finalSuggestion)
         .map((s) => s.patternTag);
     }
 
-    // Regra: se não houver sugestão, NÃO contabilizar como erro
-    if (suggestion === 'NONE') continue;
+    // Regra: se não houver sugestão (AGUARDAR), NÃO contabilizar como erro
+    if (betOption === 'NONE') continue;
 
-    // Empate tratado como resultado independente; avalia apenas a opção efetivamente sugerida
-    const isHit = suggestion === r.outcome;
+    const isHit = didBetOptionHit(betOption, r.outcome);
     addOutcome(overall, isHit);
-    addOutcome(byOption[suggestion], isHit);
-    evaluatedEvents.push({ suggestion, hit: isHit });
+    addOutcome(byBetOption[betOption], isHit);
 
-    // Corrida ativa imediatamente antes do resultado i
+    // Atualiza estatísticas por cor (Azul, Vermelho, Amarelo)
+    if (betOption === 'P') {
+      addOutcome(byOption.P, r.outcome === 'P');
+    } else if (betOption === 'B') {
+      addOutcome(byOption.B, r.outcome === 'B');
+    } else if (betOption === 'T') {
+      addOutcome(byOption.T, r.outcome === 'T');
+    } else if (betOption === 'PT') {
+      // Na dupla Azul + Amarelo: avalia Azul como lado principal e Amarelo quando protegido/coberto
+      addOutcome(byOption.P, r.outcome === 'P' || r.outcome === 'T');
+      addOutcome(byOption.T, r.outcome === 'T');
+    } else if (betOption === 'BT') {
+      addOutcome(byOption.B, r.outcome === 'B' || r.outcome === 'T');
+      addOutcome(byOption.T, r.outcome === 'T');
+    }
+
+    evaluatedEvents.push({ bet: betOption, hit: isHit });
+    evalHistory.push({
+      roundNumber: r.roundNumber,
+      predictedBet: betOption,
+      predictedLabel: formatBetOptionShort(betOption),
+      actualOutcome: r.outcome,
+      actualLabel: formatOutcomeShort(r.outcome),
+      hit: isHit,
+      tieCovered: (betOption === 'PT' || betOption === 'BT') && r.outcome === 'T',
+      surfStatus,
+    });
+
     if (prefix.length > 0) {
       const prevOutcome = prefix[prefix.length - 1].outcome;
       let runLen = 0;
@@ -99,7 +155,6 @@ export function computeBacBoStatistics(
       }
     }
 
-    // Contabiliza apenas uma vez por categoria de padrão por rodada
     const uniqueTags = new Set(patternTags);
     for (const tag of uniqueTags) {
       const pStat = byPatternMap.get(tag);
@@ -120,6 +175,7 @@ export function computeBacBoStatistics(
     hits: s.hits,
     misses: s.misses,
     hitRatePct: s.hitRatePct,
+    errorRatePct: s.suggestionsCount > 0 ? (s.misses / s.suggestionsCount) * 100 : 0,
   }));
 
   return {
@@ -127,6 +183,8 @@ export function computeBacBoStatistics(
     last50,
     last100,
     byOption,
+    byBetOption,
+    last5Evaluations: evalHistory.slice(-5),
     byStrategy,
     byStreakSide: {
       duringBankerRun,

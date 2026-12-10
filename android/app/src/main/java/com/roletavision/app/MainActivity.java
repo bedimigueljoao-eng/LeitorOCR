@@ -111,10 +111,10 @@ public class MainActivity extends BridgeActivity {
     private int totalReadTicks = 0;
 
     private float roiLeftRatio = 0.0f;
-    private float roiTopRatio = 0.04f;
+    private float roiTopRatio = 0.64f;
     private float roiWidthRatio = 1.0f;
-    private float roiHeightRatio = 0.08f;
-    private String activeGameMode = RoiConfigStore.GAME_ROULETTE;
+    private float roiHeightRatio = 0.28f;
+    private String activeGameMode = RoiConfigStore.GAME_BACBO;
     private String activeSiteKey = "kwanzabet";
     private String bacBoScanMode = RoiConfigStore.BACBO_MODE_AUTO;
     private boolean rouletteNewestOnLeft = true;

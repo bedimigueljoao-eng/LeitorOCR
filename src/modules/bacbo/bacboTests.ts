@@ -222,17 +222,24 @@ export function runAllBacBoTests(): BacBoTestReport {
     cases.push({ name: 'Cálculo de percentagens', passed: false, details: String(e) });
   }
 
-  // 8. Contagem de acertos e erros
+  // 8. Contagem de acertos, erros por cor, apostas duplas e barra das 5 últimas
   try {
     const r1 = validateAndBuildBacBoRound(
       { outcome: 'P', source: 'manual' },
       [],
       {
         suggestion: 'NONE',
+        recommendedBet: 'NONE',
+        tieHedgeRecommended: false,
+        stakeSplitLabel: 'Aguardar',
+        confidencePct: 0,
+        surfStatus: 'SEM_SURF',
+        surfSide: null,
+        surfLength: 0,
         reasons: [],
         activeStrategies: [],
         agreeingStrategies: [],
-        totalEvaluatedStrategies: 9,
+        totalEvaluatedStrategies: 10,
         probabilities: { player: 44.4, tie: 11.2, banker: 44.4 },
         detectedPatterns: [],
         streakLabel: '',
@@ -244,13 +251,20 @@ export function runAllBacBoTests(): BacBoTestReport {
       [r1],
       {
         suggestion: 'B',
+        recommendedBet: 'B',
+        tieHedgeRecommended: false,
+        stakeSplitLabel: '100% Vermelho',
+        confidencePct: 68,
+        surfStatus: 'SEM_SURF',
+        surfSide: null,
+        surfLength: 1,
         reasons: ['Teste'],
-        activeStrategies: ['Estratégia de Corridas'],
-        agreeingStrategies: ['Estratégia de Corridas'],
-        totalEvaluatedStrategies: 9,
+        activeStrategies: ['Detector de Surf (Mesma Cor)'],
+        agreeingStrategies: ['Detector de Surf (Mesma Cor)'],
+        totalEvaluatedStrategies: 10,
         probabilities: { player: 42, tie: 11, banker: 47 },
         detectedPatterns: ['Ping-Pong'],
-        streakLabel: '1x Player',
+        streakLabel: '1x Azul',
         confidenceLabel: 'BAIXA',
       }
     ).record!;
@@ -259,33 +273,82 @@ export function runAllBacBoTests(): BacBoTestReport {
       [r1, r2],
       {
         suggestion: 'P',
+        recommendedBet: 'P',
+        tieHedgeRecommended: false,
+        stakeSplitLabel: '100% Azul',
+        confidencePct: 64,
+        surfStatus: 'SEM_SURF',
+        surfSide: null,
+        surfLength: 1,
         reasons: ['Teste'],
-        activeStrategies: ['Estratégia de Alternância'],
-        agreeingStrategies: ['Estratégia de Alternância'],
-        totalEvaluatedStrategies: 9,
+        activeStrategies: ['Estratégia de Alternância (Ping-Pong)'],
+        agreeingStrategies: ['Estratégia de Alternância (Ping-Pong)'],
+        totalEvaluatedStrategies: 10,
         probabilities: { player: 47, tie: 11, banker: 42 },
         detectedPatterns: ['Ping-Pong'],
-        streakLabel: '1x Banker',
+        streakLabel: '1x Vermelho',
         confidenceLabel: 'BAIXA',
       }
     ).record!;
+    const r4 = validateAndBuildBacBoRound(
+      { outcome: 'T', source: 'manual' },
+      [r1, r2, r3],
+      {
+        suggestion: 'P',
+        recommendedBet: 'PT',
+        tieHedgeRecommended: true,
+        stakeSplitLabel: '80% Azul · 20% Amarelo',
+        confidencePct: 71,
+        surfStatus: 'INICIO_SURF',
+        surfSide: 'P',
+        surfLength: 2,
+        reasons: ['Cobertura dupla'],
+        activeStrategies: ['Cluster & Proteção de Empate (Amarelo)'],
+        agreeingStrategies: ['Cluster & Proteção de Empate (Amarelo)'],
+        totalEvaluatedStrategies: 10,
+        probabilities: { player: 45, tie: 15, banker: 40 },
+        detectedPatterns: ['Surf'],
+        streakLabel: '2x Azul',
+        confidenceLabel: 'MODERADA',
+      }
+    ).record!;
 
-    const stats = computeBacBoStatistics([r1, r2, r3], []);
-    // r1 era NONE -> não conta; r2 acertou B (1 hit); r3 sugeriu P mas deu Tie (1 miss) => 2 sugestões, 1 acerto, 1 erro (50%)
+    const stats = computeBacBoStatistics([r1, r2, r3, r4], []);
+    // r1 era NONE -> não conta; r2 acertou B (1 hit); r3 sugeriu P mas deu T (1 miss); r4 sugeriu dupla PT e deu T (1 hit!) => 3 sugestões, 2 acertos, 1 erro
     const ok =
-      stats.overall.suggestions === 2 &&
-      stats.overall.hits === 1 &&
+      stats.overall.suggestions === 3 &&
+      stats.overall.hits === 2 &&
       stats.overall.misses === 1 &&
-      Math.abs(stats.overall.hitRatePct - 50) < 0.01;
+      stats.byBetOption.PT.hits === 1 &&
+      stats.last5Evaluations.length === 3 &&
+      stats.last5Evaluations[2].tieCovered === true &&
+      Math.abs(stats.overall.hitRatePct - 66.66) < 0.2;
     cases.push({
-      name: 'Contagem de acertos e erros',
+      name: 'Acertos, Duplas e Últimas 5',
       passed: ok,
       details: ok
-        ? 'NONE não contou como erro, Tie contabilizado como resultado independente (1/2 = 50%).'
+        ? 'Validou NONE ignorado, P puro errado no Tie, Dupla PT certa no Tie (2/3) e barra das 5 últimas.'
         : `Contagem inesperada: ${stats.overall.hits}/${stats.overall.suggestions}.`,
     });
+
+    // Teste extra: Detetor de Surf (mesma cor seguida 4x)
+    const surfRounds = makeRoundsFromSeq(['B', 'P', 'P', 'P', 'P', 'B', 'P', 'P', 'P', 'P']);
+    const surfStreaks = analyzeStreaks(surfRounds);
+    const surfStrat = runStrategyEngine(surfRounds);
+    const surfOk =
+      surfStreaks.surf.status === 'SURF_ATIVO' &&
+      surfStreaks.surf.side === 'P' &&
+      surfStreaks.surf.length === 4 &&
+      surfStrat.finalSuggestion === 'P';
+    cases.push({
+      name: 'Detetor de Surf (Mesma Cor)',
+      passed: surfOk,
+      details: surfOk
+        ? `Identificou ${surfStreaks.surf.status} em Azul (${surfStreaks.surf.length}x) e sugeriu ${surfStrat.recommendedLabel}.`
+        : `Surf falhou: status=${surfStreaks.surf.status}, sug=${surfStrat.finalSuggestion}.`,
+    });
   } catch (e) {
-    cases.push({ name: 'Contagem de acertos e erros', passed: false, details: String(e) });
+    cases.push({ name: 'Acertos, Duplas e Últimas 5', passed: false, details: String(e) });
   }
 
   // 9. Persistência da base de dados

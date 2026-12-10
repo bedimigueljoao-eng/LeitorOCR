@@ -166,9 +166,10 @@ app.post('/api/analyze-bacbo-screenshot', async (req, res) => {
           },
           {
             text:
-              'Analise esta imagem da grelha Bead Plate (6 linhas) do jogo Bac Bo. ' +
-              'As bolas têm 3 cores possíveis: AZUL = Player ("P"), VERMELHO = Banker ("B"), DOURADO/AMARELO = Tie/Empate ("T"). ' +
-              'Dentro de cada bola há um número total de 2 a 12. ' +
+              'Analise esta imagem de resultados anteriores (Bead Plate de 6 linhas) do jogo Bac Bo. ' +
+              'A imagem pode ser um recorte apenas da grelha branca de resultados OU uma captura completa da mesa (neste caso, foque apenas na grelha Bead Plate branca de 6 linhas com bolas sólidas no canto inferior esquerdo e IGNORE os gráficos ocos da direita). ' +
+              'As bolas sólidas têm 3 cores: AZUL = Jogador ("P"), VERMELHO = Banca ("B"), AMARELO/DOURADO/LARANJA = Empate ("T"). ' +
+              'Dentro de cada bola pode haver uma letra ("P", "B", "T") OU um número total de 2 a 12 (se houver apenas letra P/B/T, devolva total: null). ' +
               'Leia TODAS as bolas completas em ordem cronológica exata do Bac Bo: COLUNA POR COLUNA da esquerda para a direita e, dentro de cada coluna, DE CIMA PARA BAIXO (linhas 1 a 6). ' +
               'Ignore meias-bolas cortadas mesmo na borda esquerda e ignore quadrados vazios à direita.',
           },

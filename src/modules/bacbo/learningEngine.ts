@@ -1,10 +1,12 @@
-import { evaluateCurrentConsensus } from './strategyEngine';
+import { didBetOptionHit } from './bacboHistory';
+import { ConsensusEvaluation, evaluateCurrentConsensus } from './strategyEngine';
 import {
   THEORETICAL_BANKER_RATE_PCT,
   THEORETICAL_PLAYER_RATE_PCT,
   THEORETICAL_TIE_RATE_PCT,
 } from './tieAnalyzer';
 import {
+  BacBoBetOption,
   BacBoOutcome,
   BacBoRoundRecord,
   DynamicModelCandidate,
@@ -14,7 +16,12 @@ import {
   StrategyEngineReport,
 } from './types';
 
-function evaluateRange(rounds: BacBoRoundRecord[], startIdx: number, endIdx: number): {
+function evaluateRange(
+  rounds: BacBoRoundRecord[],
+  startIdx: number,
+  endIdx: number,
+  roundEvaluations?: ConsensusEvaluation[]
+): {
   suggestionsCount: number;
   hits: number;
   misses: number;
@@ -24,11 +31,12 @@ function evaluateRange(rounds: BacBoRoundRecord[], startIdx: number, endIdx: num
   let misses = 0;
   for (let i = Math.max(8, startIdx); i < endIdx; i++) {
     const r = rounds[i];
-    const sug = r.predictionBefore
-      ? r.predictionBefore.suggestion
-      : evaluateCurrentConsensus(rounds.slice(0, i)).finalSuggestion;
-    if (sug === 'NONE') continue;
-    if (sug === r.outcome) hits++;
+    const bet: BacBoBetOption = r.predictionBefore
+      ? r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE'
+      : roundEvaluations?.[i]?.recommendedBet ??
+        evaluateCurrentConsensus(rounds.slice(0, i)).recommendedBet;
+    if (bet === 'NONE') continue;
+    if (didBetOptionHit(bet, r.outcome)) hits++;
     else misses++;
   }
   const total = hits + misses;
@@ -42,30 +50,32 @@ function evaluateRange(rounds: BacBoRoundRecord[], startIdx: number, endIdx: num
 
 export function runLearningEngine(
   rounds: BacBoRoundRecord[],
-  strategyReport: StrategyEngineReport
+  strategyReport: StrategyEngineReport,
+  roundEvaluations?: ConsensusEvaluation[]
 ): LearningReport {
   const n = rounds.length;
-  const fullEval = evaluateRange(rounds, 0, n);
+  const fullEval = evaluateRange(rounds, 0, n, roundEvaluations);
 
   // Janela móvel das últimas 50 sugestões válidas
   const validResults: boolean[] = [];
   for (let i = 8; i < n; i++) {
     const r = rounds[i];
-    const sug = r.predictionBefore
-      ? r.predictionBefore.suggestion
-      : evaluateCurrentConsensus(rounds.slice(0, i)).finalSuggestion;
-    if (sug === 'NONE') continue;
-    validResults.push(sug === r.outcome);
+    const bet: BacBoBetOption = r.predictionBefore
+      ? r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE'
+      : roundEvaluations?.[i]?.recommendedBet ??
+        evaluateCurrentConsensus(rounds.slice(0, i)).recommendedBet;
+    if (bet === 'NONE') continue;
+    validResults.push(didBetOptionHit(bet, r.outcome));
   }
   const last50 = validResults.slice(-50);
   const rolling50Hits = last50.filter(Boolean).length;
   const rolling50HitRatePct =
     last50.length > 0 ? (rolling50Hits / last50.length) * 100 : 0;
 
-  // Comparação entre períodos: últimas 100, 500, 1000 e geral
+  // Comparação entre períodos: últimas 100, 500, 1000
   const periods: PeriodPerformance[] = [100, 500, 1000].map((w) => {
     const start = Math.max(0, n - w);
-    const res = evaluateRange(rounds, start, n);
+    const res = evaluateRange(rounds, start, n, roundEvaluations);
     return {
       label: `Últimas ${w} rodadas`,
       roundsCount: Math.min(n, w),
@@ -73,21 +83,28 @@ export function runLearningEngine(
     };
   });
 
-  // Validação fora da amostra (70% descoberta / 30% validação out-of-sample) para evitar sobreajuste
+  // Validação fora da amostra (70% descoberta / 30% validação out-of-sample)
   const splitIdx = Math.floor(n * 0.7);
-  const outOfSample = n >= 20 ? evaluateRange(rounds, splitIdx, n) : { suggestionsCount: 0, hits: 0, misses: 0, hitRatePct: 0 };
+  const outOfSample =
+    n >= 20
+      ? evaluateRange(rounds, splitIdx, n, roundEvaluations)
+      : { suggestionsCount: 0, hits: 0, misses: 0, hitRatePct: 0 };
 
   const degradingStrategies = strategyReport.strategies
-    .filter((s) => s.suggestionsCount >= 10 && s.last50Samples >= 6 && s.last50HitRatePct < s.hitRatePct - 8)
+    .filter(
+      (s) =>
+        s.suggestionsCount >= 10 &&
+        s.last50Samples >= 6 &&
+        s.last50HitRatePct < s.hitRatePct - 8
+    )
     .map((s) => s.name);
 
   const topValidatedStrategies = strategyReport.strategies
-    .filter((s) => s.suggestionsCount >= 8 && s.hitRatePct >= 46)
-    .sort((a, b) => b.hitRatePct - a.hitRatePct)
+    .filter((s) => s.suggestionsCount >= 6 && s.hitRatePct >= 46)
+    .sort((a, b) => b.adaptiveWeight - a.adaptiveWeight || b.hitRatePct - a.hitRatePct)
     .slice(0, 3)
     .map((s) => s.name);
 
-  // Testa novos modelos dinâmicos (blocos de comprimento 2 e 3) comparando treino vs validação fora da amostra
   const dynamicModels: DynamicModelCandidate[] = [];
   if (n >= 24) {
     const trainRounds = rounds.slice(0, splitIdx);
@@ -113,7 +130,6 @@ export function runLearningEngine(
           : 'T';
       const trainRate = (counts[bestNext] / totalTrain) * 100;
 
-      // Valida exclusivamente nos dados que NÃO foram usados na criação (valRounds)
       let valSupport = 0;
       let valHits = 0;
       for (let j = 0; j <= valRounds.length - 3; j++) {
@@ -138,18 +154,21 @@ export function runLearningEngine(
   }
 
   dynamicModels.sort(
-    (a, b) => b.validationHitRatePct - a.validationHitRatePct || b.validationSupport - a.validationSupport
+    (a, b) =>
+      b.validationHitRatePct - a.validationHitRatePct ||
+      b.validationSupport - a.validationSupport
   );
 
   let overfitWarning: string | null = null;
   if (n < 20) {
-    overfitWarning = 'Amostra abaixo de 20 rodadas: validação fora da amostra ainda em recolha.';
+    overfitWarning =
+      'Amostra abaixo de 20 rodadas: validação fora da amostra ainda em recolha.';
   } else if (
     outOfSample.suggestionsCount >= 5 &&
     fullEval.hitRatePct - outOfSample.hitRatePct > 12
   ) {
     overfitWarning =
-      'Diferença elevada entre histórico de treino e validação recente; evitar sobreajuste a sequências curtas.';
+      'Diferença elevada entre histórico de treino e validação recente; os pesos adaptativos já reduziram estratégias instáveis.';
   }
 
   return {
@@ -167,10 +186,6 @@ export function runLearningEngine(
   };
 }
 
-/**
- * Calcula probabilidades calibradas (Referência Teórica + Frequência Observada + Estimativa do Modelo).
- * Usa suavização Bayesiana-Dirichlet e amortecimento suave (~2-3 p.p. em atualizações normais) sem distorcer picos reais.
- */
 export function computeCalibratedProbabilities(
   rounds: BacBoRoundRecord[],
   strategyReport: StrategyEngineReport,
@@ -189,7 +204,8 @@ export function computeCalibratedProbabilities(
       observed: { player: 0, tie: 0, banker: 0 },
       modelEstimate: { player: 0, tie: 0, banker: 0 },
       statisticalConfidence: 'DADOS INSUFICIENTES',
-      sampleQualityNote: 'Sessão zerada (0.0%). Os percentuais serão calculados conforme as rodadas jogadas.',
+      sampleQualityNote:
+        'Sessão zerada (0.0%). Carregue um print da mesa ou registe as jogadas.',
     };
   }
 
@@ -203,7 +219,6 @@ export function computeCalibratedProbabilities(
     banker: Number(((bCount / n) * 100).toFixed(1)),
   };
 
-  // Recência ponderada (últimas 30 rodadas) + prior Dirichlet equivalente a 36 rodadas teóricas
   const recent = rounds.slice(-30);
   const rP = recent.filter((r) => r.outcome === 'P').length;
   const rT = recent.filter((r) => r.outcome === 'T').length;
@@ -214,21 +229,33 @@ export function computeCalibratedProbabilities(
   const alphaT = (THEORETICAL_TIE_RATE_PCT / 100) * priorStrength;
   const alphaB = (THEORETICAL_BANKER_RATE_PCT / 100) * priorStrength;
 
-  let estP = ((alphaP + pCount * 0.4 + rP * 0.6) / (priorStrength + n * 0.4 + recent.length * 0.6)) * 100;
-  let estT = ((alphaT + tCount * 0.4 + rT * 0.6) / (priorStrength + n * 0.4 + recent.length * 0.6)) * 100;
-  let estB = ((alphaB + bCount * 0.4 + rB * 0.6) / (priorStrength + n * 0.4 + recent.length * 0.6)) * 100;
+  let estP =
+    ((alphaP + pCount * 0.4 + rP * 0.6) /
+      (priorStrength + n * 0.4 + recent.length * 0.6)) *
+    100;
+  let estT =
+    ((alphaT + tCount * 0.4 + rT * 0.6) /
+      (priorStrength + n * 0.4 + recent.length * 0.6)) *
+    100;
+  let estB =
+    ((alphaB + bCount * 0.4 + rB * 0.6) /
+      (priorStrength + n * 0.4 + recent.length * 0.6)) *
+    100;
 
-  // Ajuste moderado pelo consenso validado das estratégias (limitado a ~3 p.p.)
-  if (n >= 12 && strategyReport.finalSuggestion !== 'NONE' && strategyReport.agreeingCount >= 2) {
-    const boost = Math.min(3.5, strategyReport.agreeingCount * 0.9);
+  if (
+    n >= 10 &&
+    strategyReport.finalSuggestion !== 'NONE' &&
+    strategyReport.agreeingCount >= 1
+  ) {
+    const boost = Math.min(4.0, strategyReport.agreeingCount * 0.9);
     if (strategyReport.finalSuggestion === 'P') {
       estP += boost;
-      estB -= boost * 0.8;
-      estT -= boost * 0.2;
+      estB -= boost * 0.85;
+      estT -= boost * 0.15;
     } else if (strategyReport.finalSuggestion === 'B') {
       estB += boost;
-      estP -= boost * 0.8;
-      estT -= boost * 0.2;
+      estP -= boost * 0.85;
+      estT -= boost * 0.15;
     } else {
       estT += boost;
       estP -= boost * 0.5;
@@ -236,7 +263,6 @@ export function computeCalibratedProbabilities(
     }
   }
 
-  // Amortecimento exponencial natural (alpha=0.35) para evitar saltos bruscos em condições normais
   if (previousProbs && n >= 10) {
     const deltaMax = Math.max(
       Math.abs(estP - previousProbs.player),
@@ -250,24 +276,24 @@ export function computeCalibratedProbabilities(
     }
   }
 
-  // Normaliza para soma exata 100.0%
   const sum = estP + estT + estB;
   const pRound = Number(((estP / sum) * 100).toFixed(1));
   const tRound = Number(((estT / sum) * 100).toFixed(1));
   const bRound = Number((100 - pRound - tRound).toFixed(1));
 
-  let statisticalConfidence: ProbabilityBreakdown['statisticalConfidence'] = 'DADOS INSUFICIENTES';
-  let sampleQualityNote = `Amostra atual: ${n} rodadas (mínimo 12 para estimativa ativa).`;
+  let statisticalConfidence: ProbabilityBreakdown['statisticalConfidence'] =
+    'DADOS INSUFICIENTES';
+  let sampleQualityNote = `Amostra atual: ${n} rodadas (mínimo 12 para confiança estatística).`;
 
   if (n >= 12 && n < 30) {
     statisticalConfidence = 'BAIXA';
-    sampleQualityNote = `Amostra inicial (${n} rodadas): peso predominante da probabilidade de referência.`;
+    sampleQualityNote = `Amostra inicial (${n} rodadas): peso principal na base teórica dos dados.`;
   } else if (n >= 30 && n < 80) {
     statisticalConfidence = 'MODERADA';
-    sampleQualityNote = `Amostra moderada (${n} rodadas): modelo combina frequência observada e consenso validado.`;
+    sampleQualityNote = `Amostra moderada (${n} rodadas): combina frequência observada e aprendizagem online.`;
   } else if (n >= 80) {
     statisticalConfidence = 'ALTA';
-    sampleQualityNote = `Amostra robusta (${n} rodadas): estimativa calibrada com validação fora da amostra.`;
+    sampleQualityNote = `Amostra robusta (${n} rodadas): pesos ajustados a cada jogada e validados fora da amostra.`;
   }
 
   return {

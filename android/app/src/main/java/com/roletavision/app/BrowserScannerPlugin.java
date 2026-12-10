@@ -152,7 +152,7 @@ public class BrowserScannerPlugin extends Plugin {
         JSObject payload = new JSObject();
         payload.put("mediaProjectionActive", mediaProjectionActive);
         payload.put("captureIntervalMs", captureIntervalMs);
-        payload.put("gameMode", gameMode != null ? gameMode : "roulette");
+        payload.put("gameMode", gameMode != null ? gameMode : "bacbo");
         payload.put("siteKey", siteKey != null ? siteKey : "kwanzabet");
         payload.put("permissionState", permissionState != null ? permissionState : "idle");
         payload.put("error", error != null ? error : "");
@@ -182,7 +182,7 @@ public class BrowserScannerPlugin extends Plugin {
             }
         }
         JSObject payload = new JSObject();
-        payload.put("gameMode", gameMode != null ? gameMode : "roulette");
+        payload.put("gameMode", gameMode != null ? gameMode : "bacbo");
         payload.put("resolvedMode", resolvedMode != null ? resolvedMode : "");
         payload.put("confidence", confidence);
         payload.put("timestampMs", System.currentTimeMillis());
@@ -273,7 +273,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void setGameMode(PluginCall call) {
-        String mode = call.getString("mode", "roulette");
+        String mode = call.getString("mode", "bacbo");
         if (getActivity() instanceof MainActivity) {
             MainActivity activity = (MainActivity) getActivity();
             activity.runOnUiThread(() -> {
@@ -315,7 +315,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void saveRoiRect(PluginCall call) {
-        String game = call.getString("game", "roulette");
+        String game = call.getString("game", "bacbo");
         String site = call.getString("site", "kwanzabet");
         String surface = call.getString("surface", RoiConfigStore.SURFACE_SPLIT);
         float left = call.getFloat("leftRatio", 0f);
@@ -335,7 +335,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void getRoiRect(PluginCall call) {
-        String game = call.getString("game", "roulette");
+        String game = call.getString("game", "bacbo");
         String site = call.getString("site", "kwanzabet");
         String surface = call.getString("surface", RoiConfigStore.SURFACE_SPLIT);
         RoiConfigStore store = new RoiConfigStore(getContext());
@@ -467,7 +467,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void getDbHistory(PluginCall call) {
-        String game = call.getString("game", "roulette");
+        String game = call.getString("game", "bacbo");
         int limit = call.getInt("limit", 120);
         JSONArray rows = GameHistoryDb.getInstance(getContext()).queryRecent(game, limit);
         JSObject res = new JSObject();
@@ -486,7 +486,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void exportDbCsv(PluginCall call) {
-        String game = call.getString("game", "roulette");
+        String game = call.getString("game", "bacbo");
         String csv = GameHistoryDb.getInstance(getContext()).exportCsv(game);
         JSObject res = new JSObject();
         res.put("csv", csv);
@@ -495,7 +495,7 @@ public class BrowserScannerPlugin extends Plugin {
 
     @PluginMethod
     public void clearDbHistory(PluginCall call) {
-        String game = call.getString("game", "roulette");
+        String game = call.getString("game", "bacbo");
         GameHistoryDb.getInstance(getContext()).clearGame(game);
         call.resolve();
     }

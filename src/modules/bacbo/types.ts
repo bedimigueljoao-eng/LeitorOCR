@@ -1,5 +1,13 @@
 export type BacBoOutcome = 'P' | 'B' | 'T';
 export type BacBoSuggestion = BacBoOutcome | 'NONE';
+export type BacBoBetOption = 'P' | 'B' | 'T' | 'PT' | 'BT' | 'NONE';
+
+export type SurfStatus = 'SURF_ATIVO' | 'INICIO_SURF' | 'RISCO_QUEBRA' | 'SEM_SURF';
+export type MarketRegime =
+  | 'SURF_TENDENCIA'
+  | 'ALTERNANCIA'
+  | 'BLOCOS_REPETICAO'
+  | 'EQUILIBRADO';
 
 export interface BacBoRoundRecord {
   id: string;
@@ -17,6 +25,13 @@ export interface BacBoRoundRecord {
 
 export interface BacBoPredictionSnapshot {
   suggestion: BacBoSuggestion;
+  recommendedBet: BacBoBetOption;
+  tieHedgeRecommended: boolean;
+  stakeSplitLabel: string;
+  confidencePct: number;
+  surfStatus: SurfStatus;
+  surfSide: 'P' | 'B' | null;
+  surfLength: number;
   reasons: string[];
   activeStrategies: string[];
   agreeingStrategies: string[];
@@ -56,11 +71,24 @@ export interface SideStreakSummary {
   byLength: StreakLengthStats[];
 }
 
+export interface SurfAnalysis {
+  status: SurfStatus;
+  side: 'P' | 'B' | null;
+  length: number;
+  tieBridged: boolean;
+  continuationProbPct: number;
+  breakProbPct: number;
+  sampleCount: number;
+  recommendation: 'SURFAR' | 'QUEBRAR' | 'NEUTRO';
+  summary: string;
+}
+
 export interface StreakReport {
   currentSide: BacBoOutcome | null;
   currentLength: number;
   bySide: Record<BacBoOutcome, SideStreakSummary>;
   recentRuns: { outcome: BacBoOutcome; length: number; endedAtRound: number }[];
+  surf: SurfAnalysis;
 }
 
 export interface DiscoveredPattern {
@@ -160,6 +188,9 @@ export interface StrategyPerformance {
   hitRatePct: number;
   last50HitRatePct: number;
   last50Samples: number;
+  recent25HitRatePct: number;
+  recent25Samples: number;
+  adaptiveWeight: number;
   bestSequences: string[];
   worstSequences: string[];
   currentSignal: StrategySignal;
@@ -168,6 +199,13 @@ export interface StrategyPerformance {
 export interface StrategyEngineReport {
   strategies: StrategyPerformance[];
   finalSuggestion: BacBoSuggestion;
+  recommendedBet: BacBoBetOption;
+  recommendedLabel: string;
+  tieHedgeActive: boolean;
+  stakeSplitLabel: string;
+  confidencePct: number;
+  marketRegime: MarketRegime;
+  marketRegimeLabel: string;
   reasons: string[];
   activeCount: number;
   agreeingCount: number;
@@ -217,6 +255,18 @@ export interface BreakdownStat {
   hits: number;
   misses: number;
   hitRatePct: number;
+  errorRatePct: number;
+}
+
+export interface LastRoundEvaluation {
+  roundNumber: number;
+  predictedBet: BacBoBetOption;
+  predictedLabel: string;
+  actualOutcome: BacBoOutcome;
+  actualLabel: string;
+  hit: boolean;
+  tieCovered: boolean;
+  surfStatus: SurfStatus;
 }
 
 export interface StatisticsReport {
@@ -224,6 +274,8 @@ export interface StatisticsReport {
   last50: BreakdownStat;
   last100: BreakdownStat;
   byOption: Record<BacBoOutcome, BreakdownStat>;
+  byBetOption: Record<BacBoBetOption, BreakdownStat>;
+  last5Evaluations: LastRoundEvaluation[];
   byStrategy: BreakdownStat[];
   byStreakSide: {
     duringBankerRun: BreakdownStat;

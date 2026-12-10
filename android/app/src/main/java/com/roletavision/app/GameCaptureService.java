@@ -66,7 +66,7 @@ public class GameCaptureService extends Service {
 
     private static volatile boolean running = false;
     private static volatile long captureIntervalMs = DEFAULT_INTERVAL_MS;
-    private static volatile String activeGameMode = RoiConfigStore.GAME_ROULETTE;
+    private static volatile String activeGameMode = RoiConfigStore.GAME_BACBO;
     private static volatile String activeSiteKey = "kwanzabet";
 
     private MediaProjection mediaProjection;

@@ -92,10 +92,10 @@ export const AndroidBuilderTab: React.FC<AndroidBuilderTabProps> = ({
                   <span className="font-mono text-xs">RoletaVision.apk</span> (em{' '}
                   <strong className="text-slate-100">Releases</strong> já vem direto em{' '}
                   <span className="font-mono text-xs">.apk</span>). Instale no Android, entre na
-                  Kwanzabet pelo navegador interno e toque em{' '}
-                  <strong className="text-slate-100">Iniciar Aposta</strong> para enviar o print
-                  das 100–200 jogadas e marcar os novos números na mesa (com{' '}
-                  <span className="font-mono text-xs">OCR OFF</span> por padrão).
+                  Kwanzabet (Bac Bo Ao Vivo) pelo navegador interno e toque em{' '}
+                  <strong className="text-slate-100">Print</strong> para enviar a imagem dos
+                  resultados anteriores e acompanhar Surf, apostas simples/duplas e as últimas 5
+                  jogadas (com <span className="font-mono text-xs">OCR OFF</span> por padrão).
                 </span>
               </li>
             </ol>

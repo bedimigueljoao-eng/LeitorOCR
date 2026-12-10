@@ -2,7 +2,7 @@ import { buildBeadPlate } from './bacboHistory';
 import { computeCalibratedProbabilities, runLearningEngine } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
-import { runStrategyEngine } from './strategyEngine';
+import { runStrategyEngineDetailed } from './strategyEngine';
 import { analyzeStreaks } from './streakEngine';
 import { analyzeTies } from './tieAnalyzer';
 import {
@@ -32,23 +32,39 @@ export function analyzeBacBoEngine(
   const streaks = analyzeStreaks(rounds);
   const patterns = analyzePatterns(rounds);
   const ties = analyzeTies(rounds);
-  const strategies = runStrategyEngine(rounds);
-  const learning = runLearningEngine(rounds, strategies);
-  const statistics = computeBacBoStatistics(rounds, strategies.strategies);
+  const detailedStrategies = runStrategyEngineDetailed(rounds);
+  const strategies = detailedStrategies.report;
+  const learning = runLearningEngine(
+    rounds,
+    strategies,
+    detailedStrategies.roundEvaluations
+  );
+  const statistics = computeBacBoStatistics(
+    rounds,
+    strategies.strategies,
+    detailedStrategies.roundEvaluations
+  );
   const probabilities = computeCalibratedProbabilities(rounds, strategies, previousProbs);
 
   const streakLabel = streaks.currentSide
     ? `${streaks.currentLength}x ${
         streaks.currentSide === 'P'
-          ? 'Player'
+          ? 'Azul'
           : streaks.currentSide === 'B'
-          ? 'Banker'
-          : 'Tie'
+          ? 'Vermelho'
+          : 'Amarelo'
       }`
     : 'Nenhuma';
 
   const currentSnapshot: BacBoPredictionSnapshot = {
     suggestion: strategies.finalSuggestion,
+    recommendedBet: strategies.recommendedBet,
+    tieHedgeRecommended: strategies.tieHedgeActive,
+    stakeSplitLabel: strategies.stakeSplitLabel,
+    confidencePct: strategies.confidencePct,
+    surfStatus: streaks.surf.status,
+    surfSide: streaks.surf.side,
+    surfLength: streaks.surf.length,
     reasons: strategies.reasons,
     activeStrategies: strategies.strategies
       .filter((s) => s.currentSignal.active)
