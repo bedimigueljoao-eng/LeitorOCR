@@ -47,6 +47,8 @@ export function analyzeSurf(
       side: null,
       length: 0,
       tieBridged: false,
+      tiePaused: false,
+      blockedBySixRule: false,
       continuationProbPct: 0,
       breakProbPct: 0,
       sampleCount: 0,
@@ -55,14 +57,13 @@ export function analyzeSurf(
     };
   }
 
-  // Detecta sequência ativa na cauda (aceita 1 Empate como ponte quando o mesmo lado domina antes e depois)
   let idx = rounds.length - 1;
   let tieBridged = false;
+  let tiePaused = false;
   let side: 'P' | 'B' | null = null;
   let effectiveLen = 0;
 
   if (rounds[idx].outcome === 'T') {
-    // Se acabou de dar Tie, verifica se há corrida >= 2x da mesma cor logo antes
     let k = idx - 1;
     if (k >= 0 && rounds[k].outcome !== 'T') {
       const candidate = rounds[k].outcome as 'P' | 'B';
@@ -75,6 +76,7 @@ export function analyzeSurf(
         side = candidate;
         effectiveLen = runBeforeTie;
         tieBridged = true;
+        tiePaused = true;
       }
     }
   } else {
@@ -104,6 +106,8 @@ export function analyzeSurf(
       side: null,
       length: effectiveLen,
       tieBridged: false,
+      tiePaused: false,
+      blockedBySixRule: false,
       continuationProbPct: 0,
       breakProbPct: 0,
       sampleCount: 0,
@@ -114,9 +118,41 @@ export function analyzeSurf(
 
   const opp: 'P' | 'B' = side === 'P' ? 'B' : 'P';
   const sideName = side === 'P' ? 'Azul (Jogador)' : 'Vermelho (Banca)';
-  const checkLen = Math.min(effectiveLen, 4);
 
-  // Mede empiricamente nesta mesa quantas vezes corridas >= checkLen continuaram vs quebraram
+  if (tiePaused) {
+    return {
+      status: 'PAUSA_EMPATE',
+      side,
+      length: effectiveLen,
+      tieBridged: true,
+      tiePaused: true,
+      blockedBySixRule: false,
+      continuationProbPct: 50,
+      breakProbPct: 50,
+      sampleCount: 0,
+      recommendation: 'PAUSAR_EMPATE',
+      summary: `Empate saiu após ${effectiveLen}x ${sideName}. Pausar 1 jogada para confirmar se o Surf continua.`,
+    };
+  }
+
+  // Regra estrita do Surf: a partir da 6ª casa da mesma cor, proibido apostar a favor ou contra
+  if (effectiveLen >= 6) {
+    return {
+      status: 'BLOQUEADO_6_MAIS',
+      side,
+      length: effectiveLen,
+      tieBridged,
+      tiePaused: false,
+      blockedBySixRule: true,
+      continuationProbPct: 50,
+      breakProbPct: 50,
+      sampleCount: 0,
+      recommendation: 'BLOQUEADO',
+      summary: `BLOQUEADO (${effectiveLen}ª casa seguida de ${sideName}): a partir da 6ª casa fica proibido apostar a favor ou contra.`,
+    };
+  }
+
+  const checkLen = Math.min(effectiveLen, 4);
   let continued = 0;
   let broke = 0;
   let run = 0;
@@ -140,14 +176,13 @@ export function analyzeSurf(
     totalSamples > 0
       ? Number(((continued / totalSamples) * 100).toFixed(1))
       : effectiveLen >= 3
-      ? 58
+      ? 62
       : 50;
   const breakProbPct =
     totalSamples > 0
       ? Number(((broke / totalSamples) * 100).toFixed(1))
       : 100 - continuationProbPct;
 
-  // Verifica taxa global de surfs 3x+ na mesa quando length === 2
   const twoBucket = bySide[side].byLength[0];
   const twoToThreeCount =
     bySide[side].byLength[1].occurrences +
@@ -161,6 +196,7 @@ export function analyzeSurf(
 
   if (effectiveLen >= 3) {
     const atExhaustion =
+      effectiveLen === 5 ||
       (totalSamples >= 3 && breakProbPct >= 62) ||
       (effectiveLen >= Math.max(5, maxHist) && totalSamples >= 2 && broke > continued);
 
@@ -170,11 +206,13 @@ export function analyzeSurf(
         side,
         length: effectiveLen,
         tieBridged,
+        tiePaused: false,
+        blockedBySixRule: false,
         continuationProbPct,
         breakProbPct,
         sampleCount: totalSamples,
         recommendation: 'QUEBRAR',
-        summary: `Alerta de Quebra: Surf ${effectiveLen}x ${sideName} perto do limite da mesa (${breakProbPct.toFixed(0)}% quebras).`,
+        summary: `Alerta de Quebra (${effectiveLen}ª casa ${sideName}): zona de exaustão antes do bloqueio da 6ª casa (${breakProbPct.toFixed(0)}% quebras).`,
       };
     }
 
@@ -183,26 +221,29 @@ export function analyzeSurf(
       side,
       length: effectiveLen,
       tieBridged,
+      tiePaused: false,
+      blockedBySixRule: false,
       continuationProbPct,
       breakProbPct,
       sampleCount: totalSamples,
       recommendation: 'SURFAR',
-      summary: `Surf de ${sideName} ativo (${effectiveLen}x seguidas${tieBridged ? ' com ponte Empate' : ''}) · tendência de continuação ${continuationProbPct.toFixed(0)}%.`,
+      summary: `Surf ideal de ${sideName} na ${effectiveLen}ª casa${tieBridged ? ' (pós-ponte Empate)' : ''} · continuação ${continuationProbPct.toFixed(0)}%.`,
     };
   }
 
-  // effectiveLen === 2: potencial início de Surf
   if (surfBirthRate >= 0.45 || (totalSamples >= 2 && continued >= broke)) {
     return {
       status: 'INICIO_SURF',
       side,
       length: effectiveLen,
       tieBridged,
+      tiePaused: false,
+      blockedBySixRule: false,
       continuationProbPct: Math.max(continuationProbPct, Number((surfBirthRate * 100).toFixed(1))),
       breakProbPct: 100 - Math.max(continuationProbPct, Number((surfBirthRate * 100).toFixed(1))),
       sampleCount: totalSamples,
       recommendation: 'SURFAR',
-      summary: `Possível início de Surf em ${sideName} (2x seguidas · histórico virou 3x+ em ${(surfBirthRate * 100).toFixed(0)}% das vezes).`,
+      summary: `Início de Surf em ${sideName} (2x seguidas · histórico virou 3x+ em ${(surfBirthRate * 100).toFixed(0)}%).`,
     };
   }
 
@@ -211,11 +252,13 @@ export function analyzeSurf(
     side,
     length: effectiveLen,
     tieBridged,
+    tiePaused: false,
+    blockedBySixRule: false,
     continuationProbPct,
     breakProbPct,
     sampleCount: totalSamples,
     recommendation: 'QUEBRAR',
-    summary: `${sideName} 2x tende a quebrar nesta mesa (virou 3x+ apenas ${(surfBirthRate * 100).toFixed(0)}% das vezes).`,
+    summary: `${sideName} 2x tende a quebrar nesta mesa (virou 3x+ apenas ${(surfBirthRate * 100).toFixed(0)}%).`,
   };
 }
 

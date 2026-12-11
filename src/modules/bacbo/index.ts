@@ -26,13 +26,18 @@ export * from './bacboTests';
 
 export function analyzeBacBoEngine(
   rounds: BacBoRoundRecord[],
-  previousProbs?: { player: number; tie: number; banker: number } | null
+  previousProbs?: { player: number; tie: number; banker: number } | null,
+  options?: {
+    corteMinimoPct?: number;
+    maxGale?: 0 | 1 | 2;
+    persistentMemory?: import('./types').BacBoPersistentMemory | null;
+  }
 ): BacBoEngineAnalysis {
   const beadPlate = buildBeadPlate(rounds);
   const streaks = analyzeStreaks(rounds);
   const patterns = analyzePatterns(rounds);
   const ties = analyzeTies(rounds);
-  const detailedStrategies = runStrategyEngineDetailed(rounds);
+  const detailedStrategies = runStrategyEngineDetailed(rounds, options);
   const strategies = detailedStrategies.report;
   const learning = runLearningEngine(
     rounds,
@@ -81,6 +86,8 @@ export function analyzeBacBoEngine(
       .map((s) => s.currentSignal.patternTag),
     streakLabel,
     confidenceLabel: probabilities.statisticalConfidence,
+    galeAdvice: strategies.galeAdvice,
+    flipHandAlert: strategies.flipHandAlert,
   };
 
   return {

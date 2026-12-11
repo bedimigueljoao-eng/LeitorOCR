@@ -573,7 +573,8 @@ export async function scanBacBoScreenshotImage(
 }
 
 /**
- * Analisa texto/lote de jogadas anteriores (ex: "P8 B10 T7 P B T9 J7 E6").
+ * Analisa texto/lote de jogadas anteriores.
+ * Suporta tanto formato compacto ("P8 B10 T7") quanto formato [NÚMERO, COR] ("8 AZUL, 10 VERMELHO, 7 EMPATE").
  */
 export function parseBacBoBatchSequence(rawText: string): BacBoBatchParseResult {
   const items: { outcome: BacBoOutcome; total: number | null }[] = [];
@@ -583,16 +584,56 @@ export function parseBacBoBatchSequence(rawText: string): BacBoBatchParseResult 
     return { items, invalidTokens };
   }
 
+  const mapColorToken = (tok: string): BacBoOutcome | null => {
+    const u = tok.trim().toUpperCase();
+    if (u === 'P' || u === 'J' || u === 'AZUL' || u === 'PLAYER' || u === 'JOGADOR') return 'P';
+    if (u === 'B' || u === 'VERMELHO' || u === 'BANKER' || u === 'BANCA') return 'B';
+    if (u === 'T' || u === 'E' || u === 'EMPATE' || u === 'AMARELO' || u === 'TIE') return 'T';
+    return null;
+  };
+
   const tokens = rawText
     .trim()
-    .split(/[\s,;|\n\r/]+/)
+    .split(/[\s,;|\n\r/[\]()]+/)
     .filter(Boolean);
 
-  for (const rawTok of tokens) {
-    const upper = rawTok.trim().toUpperCase();
+  for (let i = 0; i < tokens.length; i++) {
+    const upper = tokens[i].trim().toUpperCase();
+
+    // Formato "8 AZUL" / "10 VERMELHO" / "7 EMPATE"
+    if (/^\d{1,2}$/.test(upper) && i + 1 < tokens.length) {
+      const nextColor = mapColorToken(tokens[i + 1]);
+      if (nextColor) {
+        const num = Number(upper);
+        if (Number.isInteger(num) && num >= 2 && num <= 12) {
+          items.push({ outcome: nextColor, total: num });
+          i++;
+          continue;
+        }
+        invalidTokens.push(`${tokens[i]} ${tokens[i + 1]}`);
+        i++;
+        continue;
+      }
+    }
+
+    // Formato "AZUL 8" / "VERMELHO 10"
+    const directColor = mapColorToken(upper);
+    if (directColor) {
+      let num: number | null = null;
+      if (i + 1 < tokens.length && /^\d{1,2}$/.test(tokens[i + 1])) {
+        const candidate = Number(tokens[i + 1]);
+        if (Number.isInteger(candidate) && candidate >= 2 && candidate <= 12) {
+          num = candidate;
+          i++;
+        }
+      }
+      items.push({ outcome: directColor, total: num });
+      continue;
+    }
+
     const match = /^([PBTEJ])[:\-]?(\d{1,2})?$/.exec(upper);
     if (!match) {
-      invalidTokens.push(rawTok);
+      invalidTokens.push(tokens[i]);
       continue;
     }
 
@@ -604,7 +645,7 @@ export function parseBacBoBatchSequence(rawText: string): BacBoBatchParseResult 
     if (match[2] !== undefined) {
       const parsedNum = Number(match[2]);
       if (!Number.isInteger(parsedNum) || parsedNum < 2 || parsedNum > 12) {
-        invalidTokens.push(rawTok);
+        invalidTokens.push(tokens[i]);
         continue;
       }
       total = parsedNum;

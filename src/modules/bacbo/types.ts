@@ -2,12 +2,62 @@ export type BacBoOutcome = 'P' | 'B' | 'T';
 export type BacBoSuggestion = BacBoOutcome | 'NONE';
 export type BacBoBetOption = 'P' | 'B' | 'T' | 'PT' | 'BT' | 'NONE';
 
-export type SurfStatus = 'SURF_ATIVO' | 'INICIO_SURF' | 'RISCO_QUEBRA' | 'SEM_SURF';
+export type SurfStatus =
+  | 'SURF_ATIVO'
+  | 'INICIO_SURF'
+  | 'PAUSA_EMPATE'
+  | 'BLOQUEADO_6_MAIS'
+  | 'RISCO_QUEBRA'
+  | 'SEM_SURF';
+
 export type MarketRegime =
   | 'SURF_TENDENCIA'
   | 'ALTERNANCIA'
   | 'BLOCOS_REPETICAO'
   | 'EQUILIBRADO';
+
+export interface BacBoBankrollConfig {
+  bancaInicial: number;
+  bancaAtual: number;
+  stakePct: number; // 1..5 (%)
+  tieProtectionPct: number; // default 10 (% of main color stake)
+  corteMinimoPct: number; // default 58 (%)
+  stopGreenPct: number; // 4..6 (%)
+  stopLossPct: number; // default 15 (%)
+  maxGale: 0 | 1 | 2; // G0, G1, G2
+  operandoGordura: boolean;
+  autoGordura: boolean;
+}
+
+export interface BacBoBankrollPlan {
+  stakeCor: number;
+  stakeEmpate: number;
+  totalRisco: number;
+  devolucaoCorEmpate: number;
+  retornoEmpate4x: number;
+  retornoEmpate88x: number;
+  metaStopGreenValor: number;
+  limiteStopLossValor: number;
+  lucroSessao: number;
+  lucroSessaoPct: number;
+  status: 'OPERANDO' | 'STOP_GREEN_META' | 'MODO_GORDURA' | 'STOP_LOSS';
+}
+
+export interface BacBoPersistentStrategyRecord {
+  hits: number;
+  misses: number;
+}
+
+export interface BacBoPersistentMemory {
+  version: 1;
+  totalLearnedRounds: number;
+  sessionsCount: number;
+  outcomeCounts: Record<BacBoOutcome, number>;
+  numberColorCounts: Record<string, number>; // ex: "8_P": 14
+  numberColorTransitions: Record<string, Record<BacBoOutcome, number>>; // ex: "8_P" -> {P,B,T}
+  strategyHistory: Record<string, BacBoPersistentStrategyRecord>;
+  lastUpdatedAt: string;
+}
 
 export interface BacBoRoundRecord {
   id: string;
@@ -44,6 +94,8 @@ export interface BacBoPredictionSnapshot {
   detectedPatterns: string[];
   streakLabel: string;
   confidenceLabel: string;
+  galeAdvice?: string;
+  flipHandAlert?: string | null;
 }
 
 export interface BacBoBeadCell {
@@ -76,10 +128,12 @@ export interface SurfAnalysis {
   side: 'P' | 'B' | null;
   length: number;
   tieBridged: boolean;
+  tiePaused: boolean;
+  blockedBySixRule: boolean;
   continuationProbPct: number;
   breakProbPct: number;
   sampleCount: number;
-  recommendation: 'SURFAR' | 'QUEBRAR' | 'NEUTRO';
+  recommendation: 'SURFAR' | 'QUEBRAR' | 'PAUSAR_EMPATE' | 'BLOQUEADO' | 'NEUTRO';
   summary: string;
 }
 
@@ -204,6 +258,10 @@ export interface StrategyEngineReport {
   tieHedgeActive: boolean;
   stakeSplitLabel: string;
   confidencePct: number;
+  corteMinimoPct: number;
+  blockedReason: string | null;
+  flipHandAlert: string | null;
+  galeAdvice: string;
   marketRegime: MarketRegime;
   marketRegimeLabel: string;
   reasons: string[];
@@ -212,7 +270,12 @@ export interface StrategyEngineReport {
   totalStrategies: number;
   agreeingNames: string[];
   bestStrategyName: string | null;
-  statusLabel: 'PADRÃO IDENTIFICADO' | 'SINAIS CONTRADITÓRIOS' | 'DADOS INSUFICIENTES';
+  statusLabel:
+    | 'PADRÃO IDENTIFICADO'
+    | 'SINAIS CONTRADITÓRIOS'
+    | 'CORTE ABAIXO DO MÍNIMO'
+    | 'BLOQUEADO (SURF 6+)'
+    | 'DADOS INSUFICIENTES';
 }
 
 export interface PeriodPerformance {

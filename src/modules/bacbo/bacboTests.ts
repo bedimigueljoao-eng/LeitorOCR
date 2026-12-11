@@ -1,8 +1,16 @@
 import {
+  clearPersistentMemory,
+  computeRoundBankrollDelta,
   createBackupPayload,
+  createEmptyPersistentMemory,
+  DEFAULT_BANKROLL_CONFIG,
+  incrementPersistentSessionCount,
+  loadPersistentMemorySync,
   loadRoundsSync,
   parseBackupPayload,
+  savePersistentMemory,
   saveRounds,
+  updatePersistentMemoryWithRound,
 } from './bacboDatabase';
 import {
   buildPreSessionBacBoRounds,
@@ -15,7 +23,7 @@ import { validateAndBuildBacBoRound } from './bacboResultProcessor';
 import { computeCalibratedProbabilities } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
-import { runStrategyEngine } from './strategyEngine';
+import { BACBO_STRATEGIES, runStrategyEngine } from './strategyEngine';
 import { analyzeStreaks } from './streakEngine';
 import { analyzeTies, THEORETICAL_TIE_RATE_PCT } from './tieAnalyzer';
 import {
@@ -511,6 +519,159 @@ export function runAllBacBoTests(): BacBoTestReport {
   } catch (e) {
     cases.push({ name: 'Detetor Bead Plate HSV 2D', passed: false, details: String(e) });
   }
+
+  // 13. Método Sniper (2x2x2) & Padrão Escadinha (3-2-1)
+  try {
+    const sniperEval = BACBO_STRATEGIES.find((s) => s.id === 'sniper_2x2x2')!;
+    const escEval = BACBO_STRATEGIES.find((s) => s.id === 'escadinha_3_2_1')!;
+
+    const sniperRounds = makeRoundsFromSeq(['B', 'B', 'P', 'P', 'B']);
+    const sniperSig = sniperEval.evaluate(sniperRounds);
+
+    const escRounds = makeRoundsFromSeq(['B', 'B', 'B', 'P', 'P', 'B']);
+    const escSig = escEval.evaluate(escRounds);
+
+    const escTieInvalid = makeRoundsFromSeq(['B', 'B', 'T', 'P', 'P', 'B']);
+    const escTieSig = escEval.evaluate(escTieInvalid);
+
+    const ok =
+      sniperSig.active &&
+      sniperSig.suggestion === 'B' &&
+      escSig.active &&
+      escSig.suggestion === 'P' &&
+      !escTieSig.active;
+    cases.push({
+      name: 'Sniper 2x2x2 & Escadinha 3-2-1',
+      passed: ok,
+      details: ok
+        ? 'Validou Sniper B-B-P-P-B -> B, Escadinha B-B-B-P-P-B -> P e anulação por Empate.'
+        : `Falha Sniper/Escadinha (sniper=${sniperSig.suggestion}, esc=${escSig.suggestion}).`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Sniper 2x2x2 & Escadinha 3-2-1', passed: false, details: String(e) });
+  }
+
+  // 14. Bloqueio Surf 6ª+ Casa & Pausa Obrigatória por Empate
+  try {
+    const sixRounds = makeRoundsFromSeq(['B', 'P', 'P', 'P', 'P', 'P', 'P']);
+    const sixStreaks = analyzeStreaks(sixRounds);
+    const sixReport = runStrategyEngine(sixRounds, { corteMinimoPct: 50 });
+
+    const tiePauseRounds = makeRoundsFromSeq(['B', 'P', 'P', 'P', 'T']);
+    const tiePauseStreaks = analyzeStreaks(tiePauseRounds);
+
+    const ok =
+      sixStreaks.surf.status === 'BLOQUEADO_6_MAIS' &&
+      sixStreaks.surf.blockedBySixRule &&
+      sixReport.finalSuggestion === 'NONE' &&
+      sixReport.statusLabel === 'BLOQUEADO (SURF 6+)' &&
+      tiePauseStreaks.surf.status === 'PAUSA_EMPATE' &&
+      tiePauseStreaks.surf.tiePaused;
+    cases.push({
+      name: 'Bloqueio Surf 6+ & Pausa Empate',
+      passed: ok,
+      details: ok
+        ? 'Bloqueou entradas na 6ª casa seguida (SURF 6+) e pausou após Empate em Surf.'
+        : `Falha Surf 6+/Pausa (status6=${sixReport.statusLabel}, pause=${tiePauseStreaks.surf.status}).`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Bloqueio Surf 6+ & Pausa Empate', passed: false, details: String(e) });
+  }
+
+  // 15. Números Iguais Vertical & Cores Opostas + Parser "8 AZUL"
+  try {
+    const vertEval = BACBO_STRATEGIES.find((s) => s.id === 'vertical_equal_numbers')!;
+    const oppEval = BACBO_STRATEGIES.find((s) => s.id === 'opposite_color_equal_numbers')!;
+
+    const vertRounds = makeRoundsFromSeq(['P', 'P'], [9, 9]);
+    const vertSig = vertEval.evaluate(vertRounds);
+
+    const oppRounds = makeRoundsFromSeq(['P', 'B'], [8, 8]);
+    const oppSig = oppEval.evaluate(oppRounds);
+
+    const textParsed = parseBacBoBatchSequence('8 AZUL, 10 VERMELHO, 7 EMPATE');
+    const ok =
+      vertSig.active &&
+      vertSig.suggestion === 'P' &&
+      oppSig.active &&
+      oppSig.suggestion === 'P' &&
+      textParsed.items.length === 3 &&
+      textParsed.items[0].outcome === 'P' &&
+      textParsed.items[0].total === 8 &&
+      textParsed.items[1].outcome === 'B' &&
+      textParsed.items[1].total === 10 &&
+      textParsed.items[2].outcome === 'T' &&
+      textParsed.items[2].total === 7;
+    cases.push({
+      name: 'Números 2–12 Vertical/Oposto & Parser',
+      passed: ok,
+      details: ok
+        ? 'Validou leitura vertical (9P-9P), cores opostas (8P-8B -> P) e formato "8 AZUL / 10 VERMELHO / 7 EMPATE".'
+        : `Falha números 2–12 (vert=${vertSig.suggestion}, opp=${oppSig.suggestion}, parsed=${textParsed.items.length}).`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Números 2–12 Vertical/Oposto & Parser', passed: false, details: String(e) });
+  }
+
+  // 16. Proteção 10% Empate (90% devolução cor + 4x..88x) & Corte Mínimo
+  try {
+    const cfg = { ...DEFAULT_BANKROLL_CONFIG, bancaInicial: 1000, bancaAtual: 1000, stakePct: 5, tieProtectionPct: 10 };
+    // Stake cor = 50, Empate = 5. Se der Empate 7 (4x): -50*0.1 + 5*4 = -5 + 20 = +15!
+    const deltaTie7 = computeRoundBankrollDelta(cfg, 'PT', 'T', 7);
+    // Se der Empate 12 (88x): -50*0.1 + 5*88 = -5 + 440 = +435!
+    const deltaTie12 = computeRoundBankrollDelta(cfg, 'PT', 'T', 12);
+    // Filtro de corte alto (84%) deve bloquear sinal (~74%), enquanto corte padrão (58%) aprova
+    const sniperSeq = makeRoundsFromSeq(['B', 'B', 'P', 'P', 'B']);
+    const highCut = runStrategyEngine(sniperSeq, { corteMinimoPct: 84 });
+    const stdCut = runStrategyEngine(sniperSeq, { corteMinimoPct: 58 });
+    const ok =
+      Math.abs(deltaTie7 - 15) < 0.01 &&
+      Math.abs(deltaTie12 - 435) < 0.01 &&
+      highCut.finalSuggestion === 'NONE' &&
+      highCut.statusLabel === 'CORTE ABAIXO DO MÍNIMO' &&
+      stdCut.finalSuggestion === 'B';
+    cases.push({
+      name: 'Banca 10% Empate (90% + 4x/88x) & Corte',
+      passed: ok,
+      details: ok
+        ? `Retorno líquido validado (Tie7=+${deltaTie7}, Tie12=+${deltaTie12}) e corte mínimo respeitado.`
+        : `Falha banca/corte (tie7=${deltaTie7}, tie12=${deltaTie12}, status=${highCut.statusLabel}).`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Banca 10% Empate (90% + 4x/88x) & Corte', passed: false, details: String(e) });
+  }
+
+  // 17. Memória Contínua Global sobrevivendo ao Zerar Sessão
+  try {
+    const prevMem = loadPersistentMemorySync();
+    let mem = createEmptyPersistentMemory();
+    const rList = makeRoundsFromSeq(['P', 'B'], [8, 10]);
+    mem = updatePersistentMemoryWithRound(mem, rList[0], null);
+    mem = updatePersistentMemoryWithRound(mem, rList[1], rList[0]);
+    mem = incrementPersistentSessionCount(mem);
+    const reloaded = loadPersistentMemorySync();
+    const ok =
+      reloaded.totalLearnedRounds === 2 &&
+      reloaded.sessionsCount === 2 &&
+      reloaded.numberColorCounts['8_P'] === 1 &&
+      reloaded.numberColorTransitions['8_P']?.B === 1;
+    // Restaura estado original
+    if (prevMem.totalLearnedRounds === 0 && prevMem.sessionsCount === 1) {
+      clearPersistentMemory();
+    } else {
+      savePersistentMemory(prevMem);
+    }
+    cases.push({
+      name: 'Memória Contínua Global',
+      passed: ok,
+      details: ok
+        ? 'Acumulou transições [8 AZUL -> VERMELHO] e manteve histórico após incremento de sessão.'
+        : 'Falha ao persistir transições na memória global.',
+    });
+  } catch (e) {
+    cases.push({ name: 'Memória Contínua Global', passed: false, details: String(e) });
+  }
+
   const passed = cases.filter((c) => c.passed).length;
   return {
     executedAt: new Date().toLocaleTimeString('pt-PT', { hour12: false }),

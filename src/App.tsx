@@ -13,20 +13,31 @@ import { BacBoDashboard, BacBoMainTab } from './components/BacBoDashboard';
 import { AndroidBuilderTab } from './components/AndroidBuilderTab';
 import {
   analyzeBacBoEngine,
+  BacBoBankrollConfig,
   BacBoBetOption,
   BacBoOutcome,
+  BacBoPersistentMemory,
   BacBoRoundRecord,
   buildPreSessionBacBoRounds,
   clearAllRounds,
+  clearPersistentMemory,
+  computeBankrollPlan,
+  computeRoundBankrollDelta,
   formatBetOptionLabel,
   formatBetOptionShort,
   formatOutcomeShort,
+  incrementPersistentSessionCount,
+  learnBatchIntoPersistentMemory,
+  loadBankrollConfigSync,
+  loadPersistentMemorySync,
   loadRoundsFromIndexedDb,
   loadRoundsSync,
   parseBacBoBatchSequence,
   processNativeBacBoDetection,
+  saveBankrollConfig,
   saveRounds,
   scanBacBoScreenshotImage,
+  updatePersistentMemoryWithRound,
   validateAndBuildBacBoRound,
 } from './modules/bacbo';
 import { BrowserScanner, isNativeAndroidApp } from './plugins/browserScanner';
@@ -102,6 +113,13 @@ export default function App() {
   const [bacboScanMode, setBacboScanMode] = useState<'auto' | 'blocks' | 'bead_plate'>('auto');
 
   const [rounds, setRounds] = useState<BacBoRoundRecord[]>(() => loadRoundsSync());
+  const [persistentMemory, setPersistentMemory] = useState<BacBoPersistentMemory>(() =>
+    loadPersistentMemorySync()
+  );
+  const [bankrollConfig, setBankrollConfig] = useState<BacBoBankrollConfig>(() =>
+    loadBankrollConfigSync()
+  );
+  const [splitWinningNum, setSplitWinningNum] = useState<number | null>(null);
   const [baseCount, setBaseCount] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(STORAGE_KEY_BASE_COUNT) || '0');
@@ -129,6 +147,10 @@ export default function App() {
   // Refs sempre atualizados para listeners nativos do Android
   const roundsRef = useRef(rounds);
   roundsRef.current = rounds;
+  const persistentMemoryRef = useRef(persistentMemory);
+  persistentMemoryRef.current = persistentMemory;
+  const bankrollRef = useRef(bankrollConfig);
+  bankrollRef.current = bankrollConfig;
 
   // Hidrata do IndexedDB caso tenha mais rodadas guardadas offline
   useEffect(() => {
@@ -163,6 +185,10 @@ export default function App() {
     }
   }, [browserUrlInput]);
 
+  useEffect(() => {
+    saveBankrollConfig(bankrollConfig);
+  }, [bankrollConfig]);
+
   // Relógio de 1s para contagem do ciclo da mesa quando há resultado ao vivo
   useEffect(() => {
     if (!lastLiveResultAt) return;
@@ -172,7 +198,15 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [lastLiveResultAt]);
 
-  const analysis = useMemo(() => analyzeBacBoEngine(rounds), [rounds]);
+  const analysis = useMemo(
+    () =>
+      analyzeBacBoEngine(rounds, null, {
+        corteMinimoPct: bankrollConfig.corteMinimoPct,
+        maxGale: bankrollConfig.maxGale,
+        persistentMemory,
+      }),
+    [rounds, bankrollConfig.corteMinimoPct, bankrollConfig.maxGale, persistentMemory]
+  );
   const analysisRef = useRef(analysis);
   analysisRef.current = analysis;
 
@@ -200,9 +234,40 @@ export default function App() {
             result.newRecords.length > 0 ? 0 : prev.consecutiveFailures,
         }));
         if (result.newRecords.length > 0) {
+          const prevList = roundsRef.current;
           setRounds((prev) => [...prev, ...result.newRecords]);
           setLastLiveResultAt(now);
           setCycleNowMs(now);
+
+          let mem = persistentMemoryRef.current;
+          let prevR = prevList.length > 0 ? prevList[prevList.length - 1] : null;
+          const activeSigs = analysisRef.current.strategies.strategies.map(
+            (s) => s.currentSignal
+          );
+          for (const rec of result.newRecords) {
+            mem = updatePersistentMemoryWithRound(mem, rec, prevR, activeSigs);
+            prevR = rec;
+          }
+          setPersistentMemory(mem);
+
+          const firstRec = result.newRecords[0];
+          const cfg = bankrollRef.current;
+          const delta = computeRoundBankrollDelta(
+            cfg,
+            analysisRef.current.strategies.recommendedBet,
+            firstRec.outcome,
+            firstRec.winningTotal
+          );
+          if (delta !== 0) {
+            const nextBanca = Math.max(0, Number((cfg.bancaAtual + delta).toFixed(2)));
+            const plan = computeBankrollPlan(cfg);
+            const hitGreen = cfg.autoGordura && nextBanca >= plan.metaStopGreenValor;
+            setBankrollConfig((prevCfg) => ({
+              ...prevCfg,
+              bancaAtual: nextBanca,
+              operandoGordura: prevCfg.operandoGordura || hitGreen,
+            }));
+          }
         }
       });
 
@@ -257,12 +322,41 @@ export default function App() {
     if (!res.valid || !res.record) {
       return { valid: false, reason: res.reason ?? 'Resultado inválido.' };
     }
+    const prevRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
     const nextRounds = [...rounds, res.record];
     setRounds(nextRounds);
+
+    const activeSignals = analysis.strategies.strategies.map((s) => s.currentSignal);
+    setPersistentMemory((prevMem) =>
+      updatePersistentMemoryWithRound(
+        prevMem,
+        res.record!,
+        prevRound,
+        input.source === 'import' ? undefined : activeSignals
+      )
+    );
+
     if (input.source !== 'import') {
       const now = Date.now();
       setLastLiveResultAt(now);
       setCycleNowMs(now);
+
+      const delta = computeRoundBankrollDelta(
+        bankrollConfig,
+        analysis.strategies.recommendedBet,
+        res.record.outcome,
+        res.record.winningTotal
+      );
+      if (delta !== 0) {
+        const nextBanca = Math.max(0, Number((bankrollConfig.bancaAtual + delta).toFixed(2)));
+        const plan = computeBankrollPlan(bankrollConfig);
+        const hitGreen = bankrollConfig.autoGordura && nextBanca >= plan.metaStopGreenValor;
+        setBankrollConfig((prevCfg) => ({
+          ...prevCfg,
+          bancaAtual: nextBanca,
+          operandoGordura: prevCfg.operandoGordura || hitGreen,
+        }));
+      }
     }
     return { valid: true };
   };
@@ -283,28 +377,29 @@ export default function App() {
     const isReplace = options?.replace !== false;
     if (isReplace) {
       setBaseCount(restored.length);
+      setPersistentMemory((prevMem) => learnBatchIntoPersistentMemory(prevMem, restored));
     } else {
+      const addedList = restored.slice(rounds.length);
       const added = Math.max(0, restored.length - rounds.length);
       setBaseCount((prev) => Math.min(restored.length, prev + added));
+      if (addedList.length > 0) {
+        setPersistentMemory((prevMem) => learnBatchIntoPersistentMemory(prevMem, addedList));
+      }
     }
     setRounds(restored);
   };
 
   const handleResetSessionOnly = () => {
-    setRounds((prev) =>
-      prev.map((r) => ({
-        ...r,
-        source: 'import',
-        predictionBefore: {
-          ...(r.predictionBefore ?? analysis.currentSnapshot),
-          suggestion: 'NONE',
-          recommendedBet: 'NONE',
-          tieHedgeRecommended: false,
-          stakeSplitLabel: '0%',
-        },
-      }))
-    );
-    setBaseCount(rounds.length);
+    clearAllRounds();
+    setRounds([]);
+    setBaseCount(0);
+    setLastLiveResultAt(null);
+    setBankrollConfig((prevCfg) => ({
+      ...prevCfg,
+      bancaInicial: prevCfg.bancaAtual,
+      operandoGordura: false,
+    }));
+    setPersistentMemory((prevMem) => incrementPersistentSessionCount(prevMem));
   };
 
   const handleResetAll = () => {
@@ -314,10 +409,15 @@ export default function App() {
     setLastLiveResultAt(null);
   };
 
+  const handleClearPersistentMemory = () => {
+    setPersistentMemory(clearPersistentMemory());
+  };
+
   const handleLoadSample = () => {
     const built = buildPreSessionBacBoRounds(SAMPLE_BACBO_ITEMS, [], 'replace');
     setRounds(built);
     setBaseCount(built.length);
+    setPersistentMemory((prevMem) => learnBatchIntoPersistentMemory(prevMem, built));
     setShowPreloadPanel(false);
   };
 
@@ -627,29 +727,59 @@ export default function App() {
           </div>
         </div>
 
-        {/* Botões 1-toque para marcar resultado da jogada ao vivo */}
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={() => handleAddRound({ outcome: 'P', source: 'manual' })}
-            className="rounded-md border border-blue-400/50 bg-blue-600/90 py-2 text-xs font-bold text-white active:scale-95"
-          >
-            + AZUL (P)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleAddRound({ outcome: 'T', source: 'manual' })}
-            className="rounded-md border border-amber-400/50 bg-amber-600/90 py-2 text-xs font-bold text-white active:scale-95"
-          >
-            + AMARELO (T)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleAddRound({ outcome: 'B', source: 'manual' })}
-            className="rounded-md border border-red-400/50 bg-[#B91C1C] py-2 text-xs font-bold text-white active:scale-95"
-          >
-            + VERMELHO (B)
-          </button>
+        {/* Botões 2-12 + 1-toque para marcar resultado da jogada ao vivo */}
+        <div className="space-y-1">
+          <div className="grid grid-cols-11 gap-0.5">
+            {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => {
+              const active = splitWinningNum === n;
+              return (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setSplitWinningNum(active ? null : n)}
+                  className={`rounded border py-1 font-mono text-[9px] font-bold tabular-nums ${
+                    active
+                      ? 'border-amber-400 bg-amber-400 text-slate-950'
+                      : 'border-slate-700 bg-[#131924] text-slate-300'
+                  }`}
+                >
+                  {n}
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                handleAddRound({ outcome: 'P', winningTotal: splitWinningNum, source: 'manual' });
+                setSplitWinningNum(null);
+              }}
+              className="rounded-md border border-blue-400/50 bg-blue-600/90 py-2 text-xs font-bold text-white active:scale-95"
+            >
+              + AZUL{splitWinningNum !== null ? ` (${splitWinningNum})` : ' (P)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleAddRound({ outcome: 'T', winningTotal: splitWinningNum, source: 'manual' });
+                setSplitWinningNum(null);
+              }}
+              className="rounded-md border border-amber-400/50 bg-amber-600/90 py-2 text-xs font-bold text-white active:scale-95"
+            >
+              + AMAR.{splitWinningNum !== null ? ` (${splitWinningNum})` : ' (T)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleAddRound({ outcome: 'B', winningTotal: splitWinningNum, source: 'manual' });
+                setSplitWinningNum(null);
+              }}
+              className="rounded-md border border-red-400/50 bg-[#B91C1C] py-2 text-xs font-bold text-white active:scale-95"
+            >
+              + VERM.{splitWinningNum !== null ? ` (${splitWinningNum})` : ' (B)'}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -820,6 +950,10 @@ export default function App() {
             onResetAll={handleResetAll}
             onResetSessionOnly={handleResetSessionOnly}
             onLoadSample={handleLoadSample}
+            persistentMemory={persistentMemory}
+            onClearPersistentMemory={handleClearPersistentMemory}
+            bankrollConfig={bankrollConfig}
+            onChangeBankrollConfig={setBankrollConfig}
             bacboScanMode={bacboScanMode}
             onChangeBacBoScanMode={handleChangeBacBoScanMode}
           />

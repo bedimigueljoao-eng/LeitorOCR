@@ -1,8 +1,10 @@
+import { makeNumberColorKey } from './bacboDatabase';
 import { BEAD_PLATE_ROWS, formatBetOptionLabel } from './bacboHistory';
 import { analyzeStreaks } from './streakEngine';
 import {
   BacBoBetOption,
   BacBoOutcome,
+  BacBoPersistentMemory,
   BacBoRoundRecord,
   BacBoSuggestion,
   MarketRegime,
@@ -11,12 +13,19 @@ import {
   StrategySignal,
 } from './types';
 
+export interface StrategyEvaluationContext {
+  persistentMemory?: BacBoPersistentMemory | null;
+}
+
 export interface StrategyDefinition {
   id: string;
   name: string;
   description: string;
   activationConditions: string;
-  evaluate: (rounds: BacBoRoundRecord[]) => StrategySignal;
+  evaluate: (
+    rounds: BacBoRoundRecord[],
+    context?: StrategyEvaluationContext
+  ) => StrategySignal;
 }
 
 function makeInactive(
@@ -38,6 +47,12 @@ function makeInactive(
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function sideNamePt(side: BacBoOutcome): string {
+  if (side === 'P') return 'Azul';
+  if (side === 'B') return 'Vermelho';
+  return 'Amarelo';
 }
 
 export function detectMarketRegime(rounds: BacBoRoundRecord[]): {
@@ -85,10 +100,70 @@ export function detectMarketRegime(rounds: BacBoRoundRecord[]): {
   if (doubleRuns >= 3) {
     return {
       regime: 'BLOCOS_REPETICAO',
-      label: 'Mesa em Blocos 2x / Repetição',
+      label: 'Mesa em Blocos 2x / Sniper',
     };
   }
   return { regime: 'EQUILIBRADO', label: 'Mesa Mista / Equilibrada' };
+}
+
+function detectTieGeometry(rounds: BacBoRoundRecord[]): {
+  active: boolean;
+  reason: string | null;
+  boost: number;
+} {
+  const n = rounds.length;
+  if (n < 4) return { active: false, reason: null, boost: 0 };
+
+  const last = rounds[n - 1];
+  const prev1 = rounds[n - 2];
+  const prev2 = rounds[n - 3];
+
+  // 1. Arco saltando 1 cor: T - X - T (ou T - X - Y - T preparando próximo arco)
+  if (prev2.outcome === 'T' && prev1.outcome !== 'T' && last.outcome !== 'T') {
+    if (n >= 5 && rounds[n - 5]?.outcome === 'T') {
+      return {
+        active: true,
+        reason: 'Arco de Empate simétrico detetado (saltando casas na grelha)',
+        boost: 0.28,
+      };
+    }
+  }
+
+  // 2. Geometria posicional no Bead Plate (próxima célula alinhada na diagonal ou mesma linha com T)
+  const nextIdx = n;
+  const colMatchIdx = nextIdx - BEAD_PLATE_ROWS; // mesma linha da coluna anterior
+  const diagUpIdx = nextIdx - (BEAD_PLATE_ROWS - 1);
+  const diagDownIdx = nextIdx - (BEAD_PLATE_ROWS + 1);
+
+  const alignedHits = [colMatchIdx, diagUpIdx, diagDownIdx].filter(
+    (idx) => idx >= 0 && rounds[idx]?.outcome === 'T'
+  ).length;
+
+  if (alignedHits >= 2) {
+    return {
+      active: true,
+      reason: `Geometria de Empate Seco alinhada na grelha (${alignedHits} pontos em linha/diagonal)`,
+      boost: 0.34,
+    };
+  }
+
+  // 3. Números iguais de cores diferentes geram alerta de Empate na próxima jogada
+  if (
+    last.winningTotal !== null &&
+    prev1.winningTotal !== null &&
+    last.winningTotal === prev1.winningTotal &&
+    last.outcome !== 'T' &&
+    prev1.outcome !== 'T' &&
+    last.outcome !== prev1.outcome
+  ) {
+    return {
+      active: true,
+      reason: `Números iguais em cores opostas (${prev1.winningTotal} ${sideNamePt(prev1.outcome)} -> ${last.winningTotal} ${sideNamePt(last.outcome)}): alerta de Empate`,
+      boost: 0.28,
+    };
+  }
+
+  return { active: false, reason: null, boost: 0 };
 }
 
 export function computeTiePressure(rounds: BacBoRoundRecord[]): {
@@ -144,7 +219,13 @@ export function computeTiePressure(rounds: BacBoRoundRecord[]): {
 
   if (rounds[n - 1].outcome === 'T' && obsTieRate >= 0.11) {
     pressure += 0.18;
-    reasons.push('Empate acabou de sair (risco de repetição ou transição)');
+    reasons.push('Empate acabou de sair (risco de transição)');
+  }
+
+  const geo = detectTieGeometry(rounds);
+  if (geo.active && geo.reason) {
+    pressure += geo.boost;
+    reasons.push(geo.reason);
   }
 
   if (n >= 20 && obsTieRate >= 0.14) {
@@ -162,27 +243,134 @@ export function computeTiePressure(rounds: BacBoRoundRecord[]): {
 
 export const BACBO_STRATEGIES: StrategyDefinition[] = [
   {
-    id: 'surf_mesma_cor',
-    name: 'Detector de Surf (Mesma Cor)',
+    id: 'sniper_2x2x2',
+    name: 'Método Sniper (2x2x2)',
     description:
-      'Identifica quando uma cor (Azul ou Vermelho) inicia ou mantém um Surf (sequência seguida) e valida se a mesa costuma continuar.',
-    activationConditions: 'Sequência ativa >= 2x da mesma cor com perfil de Surf nesta mesa.',
+      'Deteta 3 casais consecutivos alternados (ex: 2 Vermelhos → 2 Azuis → 2 Vermelhos) para entrar em Tiro Seco (G0 / máx G1).',
+    activationConditions: 'Formação 2-2-1 ou 2-2-2 sem Empates na janela recente.',
+    evaluate: (rounds) => {
+      const id = 'sniper_2x2x2';
+      const name = 'Método Sniper (2x2x2)';
+      if (rounds.length < 5) {
+        return makeInactive(id, name, 'Mínimo 5 rodadas para leitura Sniper 2x2x2', 'Sniper 2x2x2');
+      }
+
+      // Caso 1: 5 rodadas formando A-A-B-B-A (busca a 2ª casa do 3º casal para fechar 2x2x2)
+      const tail5 = rounds.slice(-5).map((r) => r.outcome);
+      if (!tail5.includes('T')) {
+        if (
+          tail5[0] === tail5[1] &&
+          tail5[2] === tail5[3] &&
+          tail5[0] !== tail5[2] &&
+          tail5[4] === tail5[0]
+        ) {
+          const target = tail5[4];
+          return {
+            strategyId: id,
+            strategyName: name,
+            active: true,
+            suggestion: target,
+            reason: `Sniper 2x2x2 em formação (${tail5.join('-')}): entrar em ${sideNamePt(target)} para completar o 3º casal (G0 / máx G1)`,
+            patternTag: 'Sniper 2x2x2',
+            confidenceScore: 0.84,
+          };
+        }
+      }
+
+      // Caso 2: 6 rodadas completas A-A-B-B-A-A (3 casais consecutivos alternados fechados)
+      if (rounds.length >= 6) {
+        const tail6 = rounds.slice(-6).map((r) => r.outcome);
+        if (!tail6.includes('T')) {
+          if (
+            tail6[0] === tail6[1] &&
+            tail6[2] === tail6[3] &&
+            tail6[4] === tail6[5] &&
+            tail6[0] !== tail6[2] &&
+            tail6[2] !== tail6[4]
+          ) {
+            const lastSide = tail6[5];
+            return {
+              strategyId: id,
+              strategyName: name,
+              active: true,
+              suggestion: lastSide,
+              reason: `Sniper 2x2x2 completo (${tail6.join('-')}): continuidade na 3ª casa de ${sideNamePt(lastSide)} (G0 / máx G1)`,
+              patternTag: 'Sniper 2x2x2',
+              confidenceScore: 0.78,
+            };
+          }
+        }
+      }
+
+      return makeInactive(id, name, 'Sem formação 2x2x2 ativa', 'Sniper 2x2x2');
+    },
+  },
+  {
+    id: 'escadinha_3_2_1',
+    name: 'Padrão Escadinha (3-2-1)',
+    description:
+      'Sequência decrescente (3 de uma cor → 2 da oposta → 1 da inicial) indicando quebra imediata do menor degrau. Anulado se houver Empate.',
+    activationConditions: 'Sequência exata 3-2-1 sem Empates nas últimas 6 jogadas.',
+    evaluate: (rounds) => {
+      const id = 'escadinha_3_2_1';
+      const name = 'Padrão Escadinha (3-2-1)';
+      if (rounds.length < 6) {
+        return makeInactive(id, name, 'Mínimo 6 rodadas para Escadinha 3-2-1', 'Escadinha');
+      }
+      const tail6 = rounds.slice(-6).map((r) => r.outcome);
+      if (tail6.includes('T')) {
+        return makeInactive(id, name, 'Empate invalidou a formação da Escadinha', 'Escadinha');
+      }
+      // 3 iguais -> 2 opostas -> 1 volta para a primeira (e sem 4ª igual antes se houver 7ª)
+      const is321 =
+        tail6[0] === tail6[1] &&
+        tail6[1] === tail6[2] &&
+        tail6[3] === tail6[4] &&
+        tail6[2] !== tail6[3] &&
+        tail6[5] === tail6[0];
+      const preCheck = rounds.length >= 7 ? rounds[rounds.length - 7].outcome !== tail6[0] : true;
+
+      if (is321 && preCheck) {
+        const opp: BacBoOutcome = tail6[5] === 'P' ? 'B' : 'P';
+        return {
+          strategyId: id,
+          strategyName: name,
+          active: true,
+          suggestion: opp,
+          reason: `Escadinha 3-2-1 (${tail6.join('-')}): quebra imediata do degrau 1 para ${sideNamePt(opp)}`,
+          patternTag: 'Escadinha 3-2-1',
+          confidenceScore: 0.78,
+        };
+      }
+
+      return makeInactive(id, name, 'Sem formação decrescente 3-2-1', 'Escadinha');
+    },
+  },
+  {
+    id: 'surf_mesma_cor',
+    name: 'Surf (3ª–4ª Casa + Regra Empate)',
+    description:
+      'Segue fluxo ativo da mesma cor na 3ª e 4ª casas, pausa 1 rodada após Empate e bloqueia totalmente a partir da 6ª casa.',
+    activationConditions: 'Sequência ativa entre 2x e 4x (bloqueado em 6x+ ou pós-Empate).',
     evaluate: (rounds) => {
       const id = 'surf_mesma_cor';
-      const name = 'Detector de Surf (Mesma Cor)';
+      const name = 'Surf (3ª–4ª Casa + Regra Empate)';
       if (rounds.length < 3) {
         return makeInactive(id, name, 'Mínimo 3 rodadas necessárias', 'Surf');
       }
       const streaks = analyzeStreaks(rounds);
       const surf = streaks.surf;
+      if (surf.blockedBySixRule || surf.tiePaused) {
+        return makeInactive(id, name, surf.summary, 'Surf');
+      }
       if (!surf.side || (surf.status !== 'SURF_ATIVO' && surf.status !== 'INICIO_SURF')) {
         return makeInactive(id, name, surf.summary, 'Surf');
       }
-      const sideLabel = surf.side === 'P' ? 'Azul' : 'Vermelho';
+      const sideLabel = sideNamePt(surf.side);
       const conf =
         surf.status === 'SURF_ATIVO'
-          ? clamp(0.62 + (surf.continuationProbPct - 50) * 0.006, 0.58, 0.84)
-          : clamp(0.55 + (surf.continuationProbPct - 48) * 0.005, 0.54, 0.72);
+          ? clamp(0.68 + (surf.continuationProbPct - 50) * 0.006, 0.64, 0.86)
+          : clamp(0.56 + (surf.continuationProbPct - 48) * 0.005, 0.54, 0.72);
       return {
         strategyId: id,
         strategyName: name,
@@ -190,7 +378,7 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
         suggestion: surf.side,
         reason:
           surf.status === 'SURF_ATIVO'
-            ? `Surf de ${sideLabel} ativo (${surf.length}x seguidas · cont. ${surf.continuationProbPct.toFixed(0)}%)`
+            ? `Surf de ${sideLabel} na ${surf.length}ª casa (janela ideal 3ª–4ª · cont. ${surf.continuationProbPct.toFixed(0)}%)`
             : `Início de Surf em ${sideLabel} (2x seguidas · histórico vira 3x+ em ${surf.continuationProbPct.toFixed(0)}%)`,
         patternTag: 'Surf',
         confidenceScore: conf,
@@ -199,56 +387,168 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
   },
   {
     id: 'surf_breaker',
-    name: 'Quebra de Surf / Reversão',
+    name: 'Quebra de Surf / Exaustão (5ª Casa)',
     description:
-      'Sinaliza troca para a cor oposta quando uma sequência atinge exaustão ou quando a mesa historicamente quebra nesse tamanho.',
-    activationConditions: 'Corrida P/B >= 2x com histórico claro de quebra na mesa.',
+      'Sinaliza troca na 5ª casa antes do bloqueio da 6ª casa quando a mesa historicamente quebra nesse comprimento.',
+    activationConditions: 'Corrida na 5ª casa ou exaustão clara sem atingir bloqueio 6+.',
     evaluate: (rounds) => {
       const id = 'surf_breaker';
-      const name = 'Quebra de Surf / Reversão';
+      const name = 'Quebra de Surf / Exaustão (5ª Casa)';
       if (rounds.length < 6) {
         return makeInactive(id, name, 'Mínimo 6 rodadas necessárias', 'Quebra de Surf');
       }
       const streaks = analyzeStreaks(rounds);
       const surf = streaks.surf;
-      if (!surf.side || surf.recommendation !== 'QUEBRAR' || surf.sampleCount < 2) {
+      if (surf.blockedBySixRule || surf.tiePaused) {
+        return makeInactive(id, name, surf.summary, 'Quebra de Surf');
+      }
+      if (!surf.side || surf.recommendation !== 'QUEBRAR' || (surf.sampleCount < 2 && surf.length < 5)) {
         return makeInactive(id, name, 'Sem sinal empírico de quebra de sequência', 'Quebra de Surf');
       }
       const opp: BacBoOutcome = surf.side === 'P' ? 'B' : 'P';
-      const sideLabel = surf.side === 'P' ? 'Azul' : 'Vermelho';
-      const oppLabel = opp === 'P' ? 'Azul' : 'Vermelho';
       return {
         strategyId: id,
         strategyName: name,
         active: true,
         suggestion: opp,
-        reason: `Sequência ${surf.length}x ${sideLabel} tende a quebrar nesta mesa (${surf.breakProbPct.toFixed(0)}% para ${oppLabel})`,
+        reason: `Sequência ${surf.length}x ${sideNamePt(surf.side)} em zona de exaustão (${surf.breakProbPct.toFixed(0)}% quebras para ${sideNamePt(opp)})`,
         patternTag: 'Quebra de Surf',
-        confidenceScore: clamp(surf.breakProbPct / 100, 0.54, 0.8),
+        confidenceScore: clamp(Math.max(0.6, surf.breakProbPct / 100), 0.58, 0.8),
       };
     },
   },
   {
-    id: 'alternation_pingpong',
-    name: 'Estratégia de Alternância (Ping-Pong)',
+    id: 'vertical_equal_numbers',
+    name: 'Números Iguais na Vertical (Mesma Cor)',
     description:
-      'Deteta sequências alternadas (Azul-Vermelho-Azul) e confirma se a alternância se sustenta na mesa.',
-    activationConditions: 'Últimas 3 rodadas alternadas entre Azul e Vermelho sem Empate.',
+      'Pontuação idêntica (2–12) alinhada na vertical ou coluna anterior na mesma cor → entrada no retorno dessa cor (G0 / G1).',
+    activationConditions: 'Última jogada com número (2–12) igual à célula acima ou coluna anterior da mesma cor.',
+    evaluate: (rounds) => {
+      const id = 'vertical_equal_numbers';
+      const name = 'Números Iguais na Vertical (Mesma Cor)';
+      if (rounds.length < 2) {
+        return makeInactive(id, name, 'Mínimo 2 rodadas com número para comparar', 'Números Verticais');
+      }
+      const last = rounds[rounds.length - 1];
+      if (last.winningTotal === null || last.outcome === 'T') {
+        return makeInactive(id, name, 'Última jogada sem número 2–12 em Azul/Vermelho', 'Números Verticais');
+      }
+
+      const prevAbove = rounds[rounds.length - 2];
+      const prevRowCol = rounds.length >= 7 ? rounds[rounds.length - 7] : null;
+
+      if (
+        prevAbove &&
+        prevAbove.winningTotal === last.winningTotal &&
+        prevAbove.outcome === last.outcome
+      ) {
+        return {
+          strategyId: id,
+          strategyName: name,
+          active: true,
+          suggestion: last.outcome,
+          reason: `Número ${last.winningTotal} ${sideNamePt(last.outcome)} repetido na vertical da coluna → retorno de ${sideNamePt(last.outcome)} (G0 / G1)`,
+          patternTag: 'Números Iguais',
+          confidenceScore: 0.8,
+        };
+      }
+
+      if (
+        prevRowCol &&
+        prevRowCol.winningTotal === last.winningTotal &&
+        prevRowCol.outcome === last.outcome
+      ) {
+        return {
+          strategyId: id,
+          strategyName: name,
+          active: true,
+          suggestion: last.outcome,
+          reason: `Número ${last.winningTotal} ${sideNamePt(last.outcome)} alinhado na mesma linha entre colunas → retorno de ${sideNamePt(last.outcome)}`,
+          patternTag: 'Números Iguais',
+          confidenceScore: 0.77,
+        };
+      }
+
+      return makeInactive(id, name, 'Sem números iguais alinhados na mesma cor', 'Números Verticais');
+    },
+  },
+  {
+    id: 'opposite_color_equal_numbers',
+    name: 'Números Iguais (Cores Diferentes)',
+    description:
+      'Mesma soma (2–12) em cores opostas (ex: 9 Vermelho e 9 Azul) → retorno da 1ª cor + alerta de Empate.',
+    activationConditions: 'Número igual entre última jogada e célula anterior/adjacente de cor oposta.',
+    evaluate: (rounds) => {
+      const id = 'opposite_color_equal_numbers';
+      const name = 'Números Iguais (Cores Diferentes)';
+      if (rounds.length < 2) {
+        return makeInactive(id, name, 'Mínimo 2 rodadas com número', 'Números Opostos');
+      }
+      const last = rounds[rounds.length - 1];
+      if (last.winningTotal === null || last.outcome === 'T') {
+        return makeInactive(id, name, 'Última jogada sem número válido em Azul/Vermelho', 'Números Opostos');
+      }
+
+      const candidates = [
+        rounds[rounds.length - 2],
+        rounds.length >= 7 ? rounds[rounds.length - 7] : null,
+      ].filter((r): r is BacBoRoundRecord => Boolean(r));
+
+      for (const prev of candidates) {
+        if (
+          prev.winningTotal === last.winningTotal &&
+          prev.outcome !== 'T' &&
+          prev.outcome !== last.outcome
+        ) {
+          return {
+            strategyId: id,
+            strategyName: name,
+            active: true,
+            suggestion: prev.outcome,
+            reason: `Mesmo número ${last.winningTotal} em cores opostas (${sideNamePt(prev.outcome)} → ${sideNamePt(last.outcome)}): retorno para ${sideNamePt(prev.outcome)} + alerta de Empate`,
+            patternTag: 'Números Opostos',
+            confidenceScore: 0.72,
+          };
+        }
+      }
+
+      return makeInactive(id, name, 'Sem números iguais entre cores opostas', 'Números Opostos');
+    },
+  },
+  {
+    id: 'alternation_pingpong',
+    name: 'Alternância (Azul ↔ Vermelho)',
+    description:
+      'Troca frequente entre Azul e Vermelho sem sequências longas; ignora/pausa 1 rodada quando surge Empate.',
+    activationConditions: 'Alternância limpa de 3+ lados (ou retomada pós-pausa de 1 Empate).',
     evaluate: (rounds) => {
       const id = 'alternation_pingpong';
-      const name = 'Estratégia de Alternância (Ping-Pong)';
+      const name = 'Alternância (Azul ↔ Vermelho)';
       if (rounds.length < 3) {
         return makeInactive(id, name, 'Mínimo 3 rodadas necessárias', 'Ping-Pong');
       }
+      const last = rounds[rounds.length - 1].outcome;
+      if (last === 'T') {
+        return makeInactive(id, name, 'Empate recente: aguardar 1 jogada para confirmar se alternância continua', 'Ping-Pong');
+      }
+
       const tail3 = rounds.slice(-3).map((r) => r.outcome);
-      if (tail3.includes('T')) {
-        return makeInactive(id, name, 'Empate recente interrompeu alternância pura', 'Ping-Pong');
+      let isAlt = !tail3.includes('T') && tail3[0] !== tail3[1] && tail3[1] !== tail3[2];
+
+      // Regra do Empate na alternância: se houve T exatamente antes da última jogada (ex: P-B-T-P), ignora o T na contagem
+      if (!isAlt && rounds.length >= 4 && rounds[rounds.length - 2].outcome === 'T') {
+        const a = rounds[rounds.length - 4].outcome;
+        const b = rounds[rounds.length - 3].outcome;
+        const c = rounds[rounds.length - 1].outcome;
+        if (a !== 'T' && b !== 'T' && a !== b && b !== c) {
+          isAlt = true;
+        }
       }
-      const isAlt = tail3[0] !== tail3[1] && tail3[1] !== tail3[2];
+
       if (!isAlt) {
-        return makeInactive(id, name, 'Sem sequência alternada nas últimas 3 rodadas', 'Ping-Pong');
+        return makeInactive(id, name, 'Sem alternância ativa nas últimas rodadas', 'Ping-Pong');
       }
-      // Mede quantas vezes alternância 3x continuou para 4x nesta mesa
+
       let altCont = 0;
       let altBreak = 0;
       for (let i = 3; i < rounds.length; i++) {
@@ -262,28 +562,136 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
           else if (d === c) altBreak++;
         }
       }
-      const expectedFlip: BacBoOutcome = tail3[2] === 'P' ? 'B' : 'P';
+      const expectedFlip: BacBoOutcome = last === 'P' ? 'B' : 'P';
       if (altCont + altBreak >= 4 && altBreak > altCont + 1) {
         return makeInactive(
           id,
           name,
-          `Ping-Pong tem falhado nesta mesa (${altCont}/${altCont + altBreak})`,
+          `Alternância tem quebrado nesta mesa (${altCont}/${altCont + altBreak})`,
           'Ping-Pong'
         );
       }
       const conf =
         altCont + altBreak >= 3
-          ? clamp(altCont / (altCont + altBreak), 0.56, 0.78)
-          : 0.62;
+          ? clamp(altCont / (altCont + altBreak), 0.58, 0.79)
+          : 0.64;
       return {
         strategyId: id,
         strategyName: name,
         active: true,
         suggestion: expectedFlip,
-        reason: `Ping-Pong ativo (${tail3.join('-')}) aponta para ${expectedFlip === 'P' ? 'Azul' : 'Vermelho'}`,
+        reason: `Alternância ativa aponta troca para ${sideNamePt(expectedFlip)}`,
         patternTag: 'Ping-Pong',
         confidenceScore: conf,
       };
+    },
+  },
+  {
+    id: 'xadrez_posicional',
+    name: 'Xadrez Posicional & Memória (Linha/Zona)',
+    description:
+      'Analisa posição/zona na grelha Bead Plate (Início/Meio/Fim), paridade xadrez e transições históricas (Número + Cor).',
+    activationConditions: 'Viés posicional claro na linha/zona ou transição aprendida >= 58%.',
+    evaluate: (rounds, context) => {
+      const id = 'xadrez_posicional';
+      const name = 'Xadrez Posicional & Memória (Linha/Zona)';
+      if (rounds.length < 6) {
+        return makeInactive(id, name, 'Mínimo 6 rodadas para leitura posicional Xadrez', 'Xadrez');
+      }
+
+      const nextIdx = rounds.length;
+      const nextRow = nextIdx % BEAD_PLATE_ROWS;
+      const nextCol = Math.floor(nextIdx / BEAD_PLATE_ROWS);
+      const nextParity = (nextRow + nextCol) % 2;
+
+      // 1. Verifica transição (Número, Cor) na memória contínua + sessão atual
+      const last = rounds[rounds.length - 1];
+      if (last.winningTotal !== null) {
+        let pC = 0;
+        let bC = 0;
+        for (let i = 0; i < rounds.length - 1; i++) {
+          if (
+            rounds[i].winningTotal === last.winningTotal &&
+            rounds[i].outcome === last.outcome
+          ) {
+            if (rounds[i + 1].outcome === 'P') pC++;
+            else if (rounds[i + 1].outcome === 'B') bC++;
+          }
+        }
+        const memTrans =
+          context?.persistentMemory?.numberColorTransitions?.[
+            makeNumberColorKey(last.winningTotal, last.outcome)
+          ];
+        if (memTrans) {
+          pC += memTrans.P ?? 0;
+          bC += memTrans.B ?? 0;
+        }
+        const tot = pC + bC;
+        if (tot >= 4) {
+          const pB = (pC + 2) / (tot + 4);
+          const bB = (bC + 2) / (tot + 4);
+          const best = Math.max(pB, bB);
+          if (best >= 0.58) {
+            const pick: BacBoOutcome = pB > bB ? 'P' : 'B';
+            return {
+              strategyId: id,
+              strategyName: name,
+              active: true,
+              suggestion: pick,
+              reason: `Memória [${last.winningTotal} ${sideNamePt(last.outcome)}] aponta ${sideNamePt(pick)} (${Math.max(pC, bC)}/${tot} · ${Math.round(best * 100)}%)`,
+              patternTag: 'Xadrez',
+              confidenceScore: clamp(best, 0.58, 0.84),
+            };
+          }
+        }
+      }
+
+      // 2. Xadrez posicional por Linha + Zona (Início L1-L2 / Meio L3-L4 / Fim L5-L6)
+      if (rounds.length >= 12) {
+        const rowHistory = rounds.filter((_, idx) => idx % BEAD_PLATE_ROWS === nextRow);
+        const rP = rowHistory.filter((r) => r.outcome === 'P').length;
+        const rB = rowHistory.filter((r) => r.outcome === 'B').length;
+        const rTot = rP + rB;
+        if (rTot >= 3 && Math.abs(rP - rB) >= 2) {
+          const pick: BacBoOutcome = rP > rB ? 'P' : 'B';
+          const score = (Math.max(rP, rB) + 1) / (rTot + 2);
+          if (score >= 0.58) {
+            return {
+              strategyId: id,
+              strategyName: name,
+              active: true,
+              suggestion: pick,
+              reason: `Xadrez Linha ${nextRow + 1} favorece ${sideNamePt(pick)} (${Math.max(rP, rB)}/${rTot})`,
+              patternTag: 'Xadrez',
+              confidenceScore: clamp(score, 0.58, 0.8),
+            };
+          }
+        }
+
+        const parityHist = rounds.filter(
+          (_, idx) => ((idx % BEAD_PLATE_ROWS) + Math.floor(idx / BEAD_PLATE_ROWS)) % 2 === nextParity
+        );
+        const xP = parityHist.filter((r) => r.outcome === 'P').length;
+        const xB = parityHist.filter((r) => r.outcome === 'B').length;
+        const xTot = xP + xB;
+        if (xTot >= 6 && Math.abs(xP - xB) >= 3) {
+          const pick: BacBoOutcome = xP > xB ? 'P' : 'B';
+          const score = (Math.max(xP, xB) + 2) / (xTot + 4);
+          if (score >= 0.58) {
+            return {
+              strategyId: id,
+              strategyName: name,
+              active: true,
+              suggestion: pick,
+              reason: `Casa diagonal Xadrez (${nextParity === 0 ? 'Par' : 'Ímpar'}) favorece ${sideNamePt(pick)} (${Math.max(xP, xB)}/${xTot})`,
+              patternTag: 'Xadrez',
+              confidenceScore: clamp(score, 0.58, 0.78),
+            };
+          }
+        }
+      }
+
+      return makeInactive(id, name, 'Sem viés posicional Xadrez dominante', 'Xadrez');
     },
   },
   {
@@ -428,13 +836,13 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
               : null;
           if (top) {
             const conf = counts[top] / matches;
-            if (conf >= 0.55) {
+            if (conf >= 0.56) {
               return {
                 strategyId: id,
                 strategyName: name,
                 active: true,
                 suggestion: top,
-                reason: `Bloco ${tail} repetido ${matches}x (seguiu ${top === 'P' ? 'Azul' : 'Vermelho'} em ${counts[top]}/${matches})`,
+                reason: `Bloco ${tail} repetido ${matches}x (seguiu ${sideNamePt(top)} em ${counts[top]}/${matches})`,
                 patternTag: 'Repetição',
                 confidenceScore: conf,
               };
@@ -458,7 +866,6 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
         return makeInactive(id, name, 'Mínimo 6 rodadas para transição', 'Alternância');
       }
 
-      // Tenta ordem 2 primeiro se tiver >= 4 amostras
       if (rounds.length >= 12) {
         const p2 = rounds[rounds.length - 2].outcome;
         const p1 = rounds[rounds.length - 1].outcome;
@@ -479,7 +886,7 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
               strategyName: name,
               active: true,
               suggestion: winner,
-              reason: `Após ${p2}-${p1}: ${winner === 'P' ? 'Azul' : 'Vermelho'} venceu ${Math.max(c2.P, c2.B)}/${pb2}`,
+              reason: `Após ${p2}-${p1}: ${sideNamePt(winner)} venceu ${Math.max(c2.P, c2.B)}/${pb2}`,
               patternTag: 'Alternância',
               confidenceScore: Math.max(pShare2, bShare2),
             };
@@ -509,7 +916,7 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
         strategyName: name,
         active: true,
         suggestion: winner,
-        reason: `Após ${last}: ${winner === 'P' ? 'Azul' : 'Vermelho'} ocorreu ${Math.max(counts.P, counts.B)}/${pbTotal} vezes`,
+        reason: `Após ${last}: ${sideNamePt(winner)} ocorreu ${Math.max(counts.P, counts.B)}/${pbTotal} vezes`,
         patternTag: 'Alternância',
         confidenceScore: Math.max(pShare, bShare),
       };
@@ -519,7 +926,7 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
     id: 'adaptive_learned_patterns',
     name: 'Aprendizagem Dinâmica por Jogada',
     description:
-      'Descobre e valida em tempo real as micro-regras de 2 e 3 passos com maior taxa Bayesiana de acerto nesta mesa.',
+      'Descobre e valida em tempo real as micro-regras de 2 e 3 passos com maior taxa Bayesiana de acerto.',
     activationConditions: 'Micro-padrão com >= 4 ocorrências e taxa suavizada >= 56%.',
     evaluate: (rounds) => {
       const id = 'adaptive_learned_patterns';
@@ -545,14 +952,13 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
         }
         const totalPB = pCount + bCount;
         if (totalPB >= 4) {
-          // Suavização Bayesiana Beta(2, 2) evita sobreajuste em amostras pequenas
           const pBayes = (pCount + 2) / (totalPB + 4);
           const bBayes = (bCount + 2) / (totalPB + 4);
           const maxB = Math.max(pBayes, bBayes);
           if (maxB >= 0.56 && maxB > bestScore) {
             bestScore = maxB;
             bestPick = pBayes > bBayes ? 'P' : 'B';
-            bestDesc = `Regra aprendida [${tail}] → ${bestPick === 'P' ? 'Azul' : 'Vermelho'} (${Math.max(pCount, bCount)}/${totalPB} · ${Math.round(maxB * 100)}%)`;
+            bestDesc = `Regra aprendida [${tail}] → ${sideNamePt(bestPick)} (${Math.max(pCount, bCount)}/${totalPB} · ${Math.round(maxB * 100)}%)`;
           }
         }
       }
@@ -572,110 +978,57 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
     },
   },
   {
-    id: 'bead_plate_row_col',
-    name: 'Padrões de Linha (Grelha 6×N)',
-    description: 'Analisa a tendência da mesma linha (1..6) na grelha Bead Plate.',
-    activationConditions: 'Pelo menos 3 ocorrências anteriores na mesma linha com viés claro.',
-    evaluate: (rounds) => {
-      const id = 'bead_plate_row_col';
-      const name = 'Padrões de Linha (Grelha 6×N)';
-      if (rounds.length < 18) {
-        return makeInactive(id, name, 'Mínimo 18 rodadas (3 colunas) para padrões de linha', 'Padrões de Linha');
-      }
-      const nextRow = rounds.length % BEAD_PLATE_ROWS;
-      const rowHistory = rounds.filter((_, idx) => idx % BEAD_PLATE_ROWS === nextRow);
-      const p = rowHistory.filter((r) => r.outcome === 'P').length;
-      const b = rowHistory.filter((r) => r.outcome === 'B').length;
-      const totalPB = p + b;
-      if (totalPB < 3 || Math.abs(p - b) < 2) {
-        return makeInactive(id, name, `Linha ${nextRow + 1} sem predominância estatística`, 'Padrões de Linha');
-      }
-      const pick: BacBoOutcome = p > b ? 'P' : 'B';
-      return {
-        strategyId: id,
-        strategyName: name,
-        active: true,
-        suggestion: pick,
-        reason: `Linha ${nextRow + 1} favorece ${pick === 'P' ? 'Azul' : 'Vermelho'} (${Math.max(p, b)}/${totalPB})`,
-        patternTag: 'Padrões de Linha',
-        confidenceScore: Math.max(p, b) / totalPB,
-      };
-    },
-  },
-  {
-    id: 'totals_momentum',
-    name: 'Momentum de Totais (2–12)',
-    description: 'Avalia força recente dos totais Azul vs Vermelho quando os números são fornecidos.',
-    activationConditions: 'Pelo menos 3 rodadas recentes com totais P e B registados.',
-    evaluate: (rounds) => {
-      const id = 'totals_momentum';
-      const name = 'Momentum de Totais (2–12)';
-      const withTotals = rounds.filter(
-        (r) => r.playerTotal !== null && r.bankerTotal !== null
-      );
-      if (withTotals.length < 3) {
-        return makeInactive(id, name, 'Totais individuais opcionais não preenchidos', 'Padrões de Totais');
-      }
-      const recent = withTotals.slice(-8);
-      let sumP = 0;
-      let sumB = 0;
-      for (const r of recent) {
-        sumP += r.playerTotal!;
-        sumB += r.bankerTotal!;
-      }
-      const avgP = sumP / recent.length;
-      const avgB = sumB / recent.length;
-      if (Math.abs(avgP - avgB) < 0.7) {
-        return makeInactive(
-          id,
-          name,
-          `Médias equilibradas (Azul ${avgP.toFixed(1)} vs Vermelho ${avgB.toFixed(1)})`,
-          'Padrões de Totais'
-        );
-      }
-      const pick: BacBoOutcome = avgP > avgB ? 'P' : 'B';
-      return {
-        strategyId: id,
-        strategyName: name,
-        active: true,
-        suggestion: pick,
-        reason: `Média de dados favorece ${pick === 'P' ? 'Azul' : 'Vermelho'} (${avgP.toFixed(1)} vs ${avgB.toFixed(1)})`,
-        patternTag: 'Padrões de Totais',
-        confidenceScore: Math.min(0.75, 0.5 + Math.abs(avgP - avgB) / 10),
-      };
-    },
-  },
-  {
     id: 'tie_observer',
-    name: 'Cluster & Proteção de Empate (Amarelo)',
+    name: 'Arcos & Proteção de Empate (Amarelo)',
     description:
-      'Deteta agrupamentos de Empates para sugerir Amarelo direto ou proteção Dupla (Azul+Amarelo / Vermelho+Amarelo).',
-    activationConditions: 'Cluster recente (>= 2 em 8 ou >= 3 em 15) de Amarelo.',
+      'Deteta arcos, diagonais, clusters de Empate ou números iguais em cores opostas para ativar proteção de 10% no Empate ou entrada direta.',
+    activationConditions: 'Geometria de arco/diagonal, cluster recente de Amarelo ou números iguais opostos.',
     evaluate: (rounds) => {
       const id = 'tie_observer';
-      const name = 'Cluster & Proteção de Empate (Amarelo)';
-      if (rounds.length < 10) {
-        return makeInactive(id, name, 'Amostra mínima de 10 rodadas para análise de Empate', 'Empates');
+      const name = 'Arcos & Proteção de Empate (Amarelo)';
+      if (rounds.length < 4) {
+        return makeInactive(id, name, 'Amostra mínima de 4 rodadas para geometria de Empate', 'Empates');
       }
-      const recent15 = rounds.slice(-15);
-      const recent8 = rounds.slice(-8);
-      const ties15 = recent15.filter((r) => r.outcome === 'T').length;
-      const ties8 = recent8.filter((r) => r.outcome === 'T').length;
-      if (ties15 >= 4 || (ties8 >= 2 && ties15 >= 3)) {
+      const geo = detectTieGeometry(rounds);
+      if (geo.active && geo.reason) {
         return {
           strategyId: id,
           strategyName: name,
           active: true,
           suggestion: 'T',
-          reason: `Cluster de Amarelo ativo (${ties8}/8 e ${ties15}/15 empates recentes)`,
+          reason: geo.reason,
           patternTag: 'Empates',
-          confidenceScore: 0.56,
+          confidenceScore: 0.6,
         };
       }
-      return makeInactive(id, name, 'Frequência de Amarelo dentro da faixa padrão', 'Empates');
+      if (rounds.length >= 10) {
+        const recent15 = rounds.slice(-15);
+        const recent8 = rounds.slice(-8);
+        const ties15 = recent15.filter((r) => r.outcome === 'T').length;
+        const ties8 = recent8.filter((r) => r.outcome === 'T').length;
+        if (ties15 >= 4 || (ties8 >= 2 && ties15 >= 3)) {
+          return {
+            strategyId: id,
+            strategyName: name,
+            active: true,
+            suggestion: 'T',
+            reason: `Cluster de Amarelo ativo (${ties8}/8 e ${ties15}/15 empates recentes)`,
+            patternTag: 'Empates',
+            confidenceScore: 0.58,
+          };
+        }
+      }
+      return makeInactive(id, name, 'Frequência e geometria de Amarelo dentro do padrão', 'Empates');
     },
   },
 ];
+
+export interface ConsensusOptions {
+  corteMinimoPct?: number;
+  maxGale?: 0 | 1 | 2;
+  persistentMemory?: BacBoPersistentMemory | null;
+  previousSuggestedSide?: BacBoSuggestion | null;
+}
 
 export interface ConsensusEvaluation {
   signals: StrategySignal[];
@@ -685,6 +1038,10 @@ export interface ConsensusEvaluation {
   tieHedgeActive: boolean;
   stakeSplitLabel: string;
   confidencePct: number;
+  corteMinimoPct: number;
+  blockedReason: string | null;
+  flipHandAlert: string | null;
+  galeAdvice: string;
   marketRegime: MarketRegime;
   marketRegimeLabel: string;
   reasons: string[];
@@ -696,11 +1053,21 @@ export interface ConsensusEvaluation {
 
 export function evaluateCurrentConsensus(
   rounds: BacBoRoundRecord[],
-  strategyWeights?: Map<string, number>
+  strategyWeights?: Map<string, number>,
+  options?: ConsensusOptions
 ): ConsensusEvaluation {
-  const signals = BACBO_STRATEGIES.map((s) => s.evaluate(rounds));
+  const corteMinimoPct = options?.corteMinimoPct ?? 58;
+  const maxGale = options?.maxGale ?? 1;
+  const galeAdvice =
+    maxGale === 0 ? 'Tiro Seco (G0)' : maxGale === 1 ? 'Tiro Seco (G0) · Máx G1' : 'G0 · Máx G1/G2';
+
+  const context: StrategyEvaluationContext = {
+    persistentMemory: options?.persistentMemory ?? null,
+  };
+  const signals = BACBO_STRATEGIES.map((s) => s.evaluate(rounds, context));
   const regimeInfo = detectMarketRegime(rounds);
   const tieInfo = computeTiePressure(rounds);
+  const surf = analyzeStreaks(rounds).surf;
 
   if (rounds.length < 3) {
     return {
@@ -711,6 +1078,10 @@ export function evaluateCurrentConsensus(
       tieHedgeActive: false,
       stakeSplitLabel: 'Aguardar',
       confidencePct: 0,
+      corteMinimoPct,
+      blockedReason: null,
+      flipHandAlert: null,
+      galeAdvice,
       marketRegime: regimeInfo.regime,
       marketRegimeLabel: regimeInfo.label,
       reasons: [`Amostra inicial (${rounds.length}/3 jogadas mínimas para leitura).`],
@@ -718,6 +1089,30 @@ export function evaluateCurrentConsensus(
       agreeingCount: 0,
       agreeingNames: [],
       statusLabel: 'DADOS INSUFICIENTES',
+    };
+  }
+
+  // Regra estrita de Surf: a partir da 6ª casa da mesma cor, proibido apostar a favor ou contra
+  if (surf.blockedBySixRule) {
+    return {
+      signals,
+      finalSuggestion: 'NONE',
+      recommendedBet: 'NONE',
+      recommendedLabel: 'BLOQUEADO (SURF 6+)',
+      tieHedgeActive: false,
+      stakeSplitLabel: 'Entrada proibida',
+      confidencePct: 0,
+      corteMinimoPct,
+      blockedReason: surf.summary,
+      flipHandAlert: null,
+      galeAdvice,
+      marketRegime: regimeInfo.regime,
+      marketRegimeLabel: regimeInfo.label,
+      reasons: [surf.summary],
+      activeCount: 0,
+      agreeingCount: 0,
+      agreeingNames: [],
+      statusLabel: 'BLOQUEADO (SURF 6+)',
     };
   }
 
@@ -730,12 +1125,14 @@ export function evaluateCurrentConsensus(
     votes[sig.suggestion].push(sig);
     let w = strategyWeights?.get(sig.strategyId) ?? 1.0;
 
-    // Alinha peso ao regime atual da mesa
     if (regimeInfo.regime === 'SURF_TENDENCIA' && sig.strategyId === 'surf_mesma_cor') {
       w *= 1.35;
     } else if (regimeInfo.regime === 'ALTERNANCIA' && sig.strategyId === 'alternation_pingpong') {
       w *= 1.25;
-    } else if (regimeInfo.regime === 'BLOCOS_REPETICAO' && sig.strategyId === 'repetition_2_1') {
+    } else if (
+      regimeInfo.regime === 'BLOCOS_REPETICAO' &&
+      (sig.strategyId === 'sniper_2x2x2' || sig.strategyId === 'repetition_2_1')
+    ) {
       w *= 1.25;
     }
 
@@ -757,8 +1154,60 @@ export function evaluateCurrentConsensus(
     reasons: string[],
     winners: StrategySignal[],
     rawConf: number,
-    statusLabel: StrategyEngineReport['statusLabel']
+    statusLabel: StrategyEngineReport['statusLabel'],
+    blockedReason: string | null = null
   ): ConsensusEvaluation => {
+    const roundedConf = Math.round(clamp(rawConf, 0, 92));
+
+    // Regra de Pausa por Empate no Surf: se Surf pausado por Empate e confiança não é excepcional (< 76%), aguardar 1 jogada
+    if (primary !== 'NONE' && primary !== 'T' && surf.tiePaused && roundedConf < 76) {
+      return {
+        signals,
+        finalSuggestion: 'NONE',
+        recommendedBet: 'NONE',
+        recommendedLabel: formatBetOptionLabel('NONE'),
+        tieHedgeActive: false,
+        stakeSplitLabel: 'Pausar 1 jogada (Empate no Surf)',
+        confidencePct: Math.min(roundedConf, corteMinimoPct - 2),
+        corteMinimoPct,
+        blockedReason: surf.summary,
+        flipHandAlert: null,
+        galeAdvice,
+        marketRegime: regimeInfo.regime,
+        marketRegimeLabel: regimeInfo.label,
+        reasons: [surf.summary, ...reasons],
+        activeCount: activeSignals.length,
+        agreeingCount: 0,
+        agreeingNames: [],
+        statusLabel: 'CORTE ABAIXO DO MÍNIMO',
+      };
+    }
+
+    // Filtro de Corte Mínimo (ex: >= 58%)
+    if (primary !== 'NONE' && roundedConf < corteMinimoPct) {
+      const cutMsg = `Convergência de ${roundedConf}% abaixo do corte mínimo de ${corteMinimoPct}%. Aguardar sinal mais forte.`;
+      return {
+        signals,
+        finalSuggestion: 'NONE',
+        recommendedBet: 'NONE',
+        recommendedLabel: formatBetOptionLabel('NONE'),
+        tieHedgeActive: false,
+        stakeSplitLabel: `Abaixo de ${corteMinimoPct}%`,
+        confidencePct: roundedConf,
+        corteMinimoPct,
+        blockedReason: cutMsg,
+        flipHandAlert: null,
+        galeAdvice,
+        marketRegime: regimeInfo.regime,
+        marketRegimeLabel: regimeInfo.label,
+        reasons: [cutMsg, ...reasons],
+        activeCount: activeSignals.length,
+        agreeingCount: 0,
+        agreeingNames: [],
+        statusLabel: 'CORTE ABAIXO DO MÍNIMO',
+      };
+    }
+
     if (primary === 'NONE') {
       return {
         signals,
@@ -767,7 +1216,11 @@ export function evaluateCurrentConsensus(
         recommendedLabel: formatBetOptionLabel('NONE'),
         tieHedgeActive: false,
         stakeSplitLabel: 'Aguardar melhor leitura',
-        confidencePct: Math.round(clamp(rawConf, 0, 48)),
+        confidencePct: Math.round(clamp(rawConf, 0, Math.max(48, corteMinimoPct - 1))),
+        corteMinimoPct,
+        blockedReason,
+        flipHandAlert: null,
+        galeAdvice,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
         reasons,
@@ -778,6 +1231,17 @@ export function evaluateCurrentConsensus(
       };
     }
 
+    // Deteção de Inversão ("Virar a Mão")
+    let flipHandAlert: string | null = null;
+    if (
+      options?.previousSuggestedSide &&
+      (options.previousSuggestedSide === 'P' || options.previousSuggestedSide === 'B') &&
+      (primary === 'P' || primary === 'B') &&
+      options.previousSuggestedSide !== primary
+    ) {
+      flipHandAlert = `Virar a mão: leitura inverteu de ${sideNamePt(options.previousSuggestedSide)} para ${sideNamePt(primary)} (${roundedConf}%)`;
+    }
+
     if (primary === 'T') {
       return {
         signals,
@@ -785,8 +1249,12 @@ export function evaluateCurrentConsensus(
         recommendedBet: 'T',
         recommendedLabel: formatBetOptionLabel('T'),
         tieHedgeActive: false,
-        stakeSplitLabel: '100% Amarelo (Empate)',
-        confidencePct: Math.round(clamp(rawConf, 45, 78)),
+        stakeSplitLabel: '100% Amarelo (Empate Seco)',
+        confidencePct: Math.round(clamp(rawConf, corteMinimoPct, 78)),
+        corteMinimoPct,
+        blockedReason: null,
+        flipHandAlert,
+        galeAdvice,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
         reasons,
@@ -797,8 +1265,12 @@ export function evaluateCurrentConsensus(
       };
     }
 
-    // Decisão de Aposta Dupla (Azul + Amarelo ou Vermelho + Amarelo) quando pressão de Empate é relevante
-    const shouldHedgeTie = tieInfo.pressure >= 0.46 || votes.T.length > 0;
+    // Proteção de 10% no Empate / Aposta Dupla quando pressão ou números opostos sinalizam Empate
+    const hasOppositeColorNumberAlert = winners.some(
+      (w) => w.strategyId === 'opposite_color_equal_numbers'
+    );
+    const shouldHedgeTie =
+      tieInfo.pressure >= 0.44 || votes.T.length > 0 || hasOppositeColorNumberAlert;
     const recommendedBet: BacBoBetOption = shouldHedgeTie
       ? primary === 'P'
         ? 'PT'
@@ -807,7 +1279,7 @@ export function evaluateCurrentConsensus(
 
     const finalReasons =
       shouldHedgeTie && tieInfo.reason
-        ? [...reasons, `Cobertura dupla no Amarelo sugerida: ${tieInfo.reason}`]
+        ? [...reasons, `Proteção 10% no Empate ativa: ${tieInfo.reason}`]
         : reasons;
 
     return {
@@ -817,9 +1289,13 @@ export function evaluateCurrentConsensus(
       recommendedLabel: formatBetOptionLabel(recommendedBet),
       tieHedgeActive: shouldHedgeTie,
       stakeSplitLabel: shouldHedgeTie
-        ? `80% ${primary === 'P' ? 'Azul' : 'Vermelho'} · 20% Amarelo`
-        : `100% ${primary === 'P' ? 'Azul' : 'Vermelho'}`,
-      confidencePct: Math.round(clamp(rawConf, 50, 92)),
+        ? `Cor ${sideNamePt(primary)} + 10% Empate`
+        : `100% ${sideNamePt(primary)} (ou +10% proteção Empate)`,
+      confidencePct: Math.round(clamp(rawConf, corteMinimoPct, 92)),
+      corteMinimoPct,
+      blockedReason: null,
+      flipHandAlert,
+      galeAdvice,
       marketRegime: regimeInfo.regime,
       marketRegimeLabel: regimeInfo.label,
       reasons: finalReasons,
@@ -830,7 +1306,7 @@ export function evaluateCurrentConsensus(
     };
   };
 
-  // 1. Se cluster extremo de Amarelo (Empate) sem vantagem forte de P/B
+  // 1. Empate Seco / Arco forte sem vantagem clara de P/B
   if (votes.T.length >= 1 && tieInfo.pressure >= 0.68 && scoreDiffPB < 0.55) {
     return finalizeRecommendation(
       'T',
@@ -841,13 +1317,13 @@ export function evaluateCurrentConsensus(
     );
   }
 
-  // 2. Vantagem clara ponderada por aprendizagem online entre Azul (P) e Vermelho (B)
-  if (votes[topPB].length >= 1 && scoreDiffPB >= 0.35) {
+  // 2. Convergência ponderada entre Azul (P) e Vermelho (B)
+  if (votes[topPB].length >= 1 && scoreDiffPB >= 0.3) {
     const winners = votes[topPB];
     const avgSigConf =
       winners.reduce((acc, s) => acc + s.confidenceScore, 0) / Math.max(1, winners.length);
     const confPct =
-      avgSigConf * 75 + Math.min(18, scoreDiffPB * 12) + Math.min(8, winners.length * 2);
+      avgSigConf * 76 + Math.min(18, scoreDiffPB * 13) + Math.min(10, winners.length * 2.5);
     return finalizeRecommendation(
       topPB,
       winners.slice(0, 4).map((w) => w.reason),
@@ -857,25 +1333,26 @@ export function evaluateCurrentConsensus(
     );
   }
 
-  // 3. Conflito real quando há estratégias fortes em ambos os lados
-  if (votes.P.length >= 2 && votes.B.length >= 2 && scoreDiffPB < 0.35) {
+  // 3. Conflito real entre lados opostos
+  if (votes.P.length >= 2 && votes.B.length >= 2 && scoreDiffPB < 0.3) {
     return finalizeRecommendation(
       'NONE',
       [
-        `Sinais divididos (${votes.P.length} Azul vs ${votes.B.length} Vermelho · diferença ${scoreDiffPB.toFixed(2)}). Aguardar definição.`,
+        `Sinais divididos (${votes.P.length} Azul vs ${votes.B.length} Vermelho · diferença ${scoreDiffPB.toFixed(2)}). Aguardar convergência.`,
       ],
       [],
       36,
-      'SINAIS CONTRADITÓRIOS'
+      'SINAIS CONTRADITÓRIOS',
+      'Quadro dividido entre Azul e Vermelho.'
     );
   }
 
-  // 4. Janela recente empírica se não houve conflito 2v2
+  // 4. Tendência recente só entra se atingir corte mínimo
   const recent = rounds.slice(-12);
   const pCount = recent.filter((r) => r.outcome === 'P').length;
   const bCount = recent.filter((r) => r.outcome === 'B').length;
   const pbSum = pCount + bCount;
-  const minEdge = pbSum <= 5 ? 1 : 2;
+  const minEdge = pbSum <= 5 ? 2 : 3;
 
   if (Math.abs(pCount - bCount) >= minEdge) {
     const pick: 'P' | 'B' = pCount > bCount ? 'P' : 'B';
@@ -888,9 +1365,9 @@ export function evaluateCurrentConsensus(
               strategyName: 'Tendência Empírica Recente',
               active: true,
               suggestion: pick,
-              reason: `Tendência recente: ${pick === 'P' ? 'Azul' : 'Vermelho'} venceu ${Math.max(pCount, bCount)} de ${pbSum} decisões`,
+              reason: `Tendência recente: ${sideNamePt(pick)} venceu ${Math.max(pCount, bCount)} de ${pbSum} decisões`,
               patternTag: 'Tendência',
-              confidenceScore: 0.54,
+              confidenceScore: 0.56,
             },
           ];
     return finalizeRecommendation(
@@ -916,18 +1393,24 @@ export interface StrategyEngineDetailedResult {
   roundEvaluations: ConsensusEvaluation[];
 }
 
-export function runStrategyEngine(rounds: BacBoRoundRecord[]): StrategyEngineReport {
-  return runStrategyEngineDetailed(rounds).report;
+export function runStrategyEngine(
+  rounds: BacBoRoundRecord[],
+  options?: ConsensusOptions
+): StrategyEngineReport {
+  return runStrategyEngineDetailed(rounds, options).report;
 }
 
 export function runStrategyEngineDetailed(
-  rounds: BacBoRoundRecord[]
+  rounds: BacBoRoundRecord[],
+  options?: ConsensusOptions
 ): StrategyEngineDetailedResult {
   const perfMap = new Map<
     string,
     {
       hits: number;
       misses: number;
+      priorHits: number;
+      priorMisses: number;
       recent50Results: boolean[];
       recent25Results: boolean[];
       seqWinMap: Map<string, { wins: number; losses: number }>;
@@ -936,13 +1419,23 @@ export function runStrategyEngineDetailed(
   >();
 
   for (const s of BACBO_STRATEGIES) {
+    const memHist = options?.persistentMemory?.strategyHistory?.[s.id];
+    const priorTotal = (memHist?.hits ?? 0) + (memHist?.misses ?? 0);
+    // Normaliza prioridade acumulada entre sessões para no máximo 12 amostras equivalentes
+    const scale = priorTotal > 12 ? 12 / priorTotal : 1;
+    const priorHits = (memHist?.hits ?? 0) * scale;
+    const priorMisses = (memHist?.misses ?? 0) * scale;
+    const initRate = (priorHits + 3 * 0.45) / (priorHits + priorMisses + 3);
+
     perfMap.set(s.id, {
       hits: 0,
       misses: 0,
+      priorHits,
+      priorMisses,
       recent50Results: [],
       recent25Results: [],
       seqWinMap: new Map(),
-      adaptiveWeight: 1.0,
+      adaptiveWeight: Number(clamp(0.35 + (initRate - 0.42) * 3.0, 0.4, 2.0).toFixed(2)),
     });
   }
 
@@ -955,13 +1448,19 @@ export function runStrategyEngineDetailed(
   };
 
   const roundEvaluations: ConsensusEvaluation[] = [];
+  let prevSuggested: BacBoSuggestion | null = null;
 
-  // Aprendizagem online passo-a-passo (walk-forward estrito sem vazamento de futuro)
   for (let i = 0; i < rounds.length; i++) {
     const prefix = rounds.slice(0, i);
     const weights = currentWeights();
-    const consensus = evaluateCurrentConsensus(prefix, weights);
+    const consensus = evaluateCurrentConsensus(prefix, weights, {
+      ...options,
+      previousSuggestedSide: prevSuggested,
+    });
     roundEvaluations.push(consensus);
+    if (consensus.finalSuggestion === 'P' || consensus.finalSuggestion === 'B') {
+      prevSuggested = consensus.finalSuggestion;
+    }
 
     if (i < 3) continue;
 
@@ -989,9 +1488,9 @@ export function runStrategyEngineDetailed(
       else seqEntry.losses++;
       entry.seqWinMap.set(seqKey, seqEntry);
 
-      // Atualiza peso adaptativo da estratégia a cada jogada
-      const total = entry.hits + entry.misses;
-      const bayesianRate = (entry.hits + 3 * 0.45) / (total + 3);
+      const totalEff = entry.hits + entry.misses + entry.priorHits + entry.priorMisses;
+      const effHits = entry.hits + entry.priorHits;
+      const bayesianRate = (effHits + 3 * 0.45) / (totalEff + 3);
       const r25Hits = entry.recent25Results.filter(Boolean).length;
       const recentRate =
         entry.recent25Results.length >= 4
@@ -1005,7 +1504,10 @@ export function runStrategyEngineDetailed(
   }
 
   const finalWeights = currentWeights();
-  const current = evaluateCurrentConsensus(rounds, finalWeights);
+  const current = evaluateCurrentConsensus(rounds, finalWeights, {
+    ...options,
+    previousSuggestedSide: prevSuggested,
+  });
   const currentSigMap = new Map(current.signals.map((s) => [s.strategyId, s]));
 
   const strategies: StrategyPerformance[] = BACBO_STRATEGIES.map((s) => {
@@ -1079,6 +1581,10 @@ export function runStrategyEngineDetailed(
       tieHedgeActive: current.tieHedgeActive,
       stakeSplitLabel: current.stakeSplitLabel,
       confidencePct: current.confidencePct,
+      corteMinimoPct: current.corteMinimoPct,
+      blockedReason: current.blockedReason,
+      flipHandAlert: current.flipHandAlert,
+      galeAdvice: current.galeAdvice,
       marketRegime: current.marketRegime,
       marketRegimeLabel: current.marketRegimeLabel,
       reasons: current.reasons,

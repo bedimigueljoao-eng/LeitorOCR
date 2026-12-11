@@ -2,9 +2,12 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Ban,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Database,
   Download,
   Flame,
@@ -14,19 +17,24 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Trash2,
   TrendingUp,
   Undo2,
   Upload,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import {
+  BacBoBankrollConfig,
   BacBoBetOption,
   BacBoEngineAnalysis,
   BacBoOutcome,
+  BacBoPersistentMemory,
   BacBoRoundRecord,
   BacBoTestReport,
   BEAD_PLATE_ROWS,
   buildPreSessionBacBoRounds,
+  computeBankrollPlan,
   createBackupPayload,
   exportRoundsToCsv,
   filterRounds,
@@ -74,6 +82,10 @@ interface BacBoDashboardProps {
   onResetAll: () => void;
   onResetSessionOnly: () => void;
   onLoadSample: () => void;
+  persistentMemory: BacBoPersistentMemory;
+  onClearPersistentMemory: () => void;
+  bankrollConfig: BacBoBankrollConfig;
+  onChangeBankrollConfig: (next: BacBoBankrollConfig) => void;
   bacboScanMode?: 'auto' | 'blocks' | 'bead_plate';
   onChangeBacBoScanMode?: (mode: 'auto' | 'blocks' | 'bead_plate') => void;
 }
@@ -173,9 +185,18 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
   onResetAll,
   onResetSessionOnly,
   onLoadSample,
+  persistentMemory,
+  onClearPersistentMemory,
+  bankrollConfig,
+  onChangeBankrollConfig,
   bacboScanMode = 'auto',
   onChangeBacBoScanMode,
 }) => {
+  const [selectedWinningNum, setSelectedWinningNum] = useState<number | null>(null);
+  const [quickCommandInput, setQuickCommandInput] = useState('');
+  const [showBankrollPanel, setShowBankrollPanel] = useState(false);
+  const [copiedPromptMsg, setCopiedPromptMsg] = useState(false);
+  const [confirmClearMemory, setConfirmClearMemory] = useState(false);
   const [showTotalsForm, setShowTotalsForm] = useState(false);
   const [pTotalInput, setPTotalInput] = useState('');
   const [bTotalInput, setBTotalInput] = useState('');
@@ -218,7 +239,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
           : outcome === 'B'
           ? bt
           : pt
-        : pt ?? bt ?? null;
+        : pt ?? bt ?? selectedWinningNum ?? null;
 
     const pDice =
       pDice1.trim() && pDice2.trim()
@@ -244,12 +265,48 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
       return;
     }
 
+    setSelectedWinningNum(null);
     setPTotalInput('');
     setBTotalInput('');
     setPDice1('');
     setPDice2('');
     setBDice1('');
     setBDice2('');
+  };
+
+  const handleQuickCommandSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setInputError(null);
+    const trimmed = quickCommandInput.trim();
+    if (!trimmed) return;
+    if (trimmed.toUpperCase().includes('ZERAR')) {
+      onResetSessionOnly();
+      setQuickCommandInput('');
+      return;
+    }
+    const parsed = parseBacBoBatchSequence(trimmed);
+    if (parsed.items.length === 0) {
+      setInputError('Formato inválido. Use ex: "8 AZUL", "10 VERMELHO", "7 EMPATE" ou P8 B10 T7.');
+      return;
+    }
+    if (parsed.items.length === 1) {
+      const item = parsed.items[0];
+      const res = onAddRound({
+        outcome: item.outcome,
+        winningTotal: item.total ?? selectedWinningNum ?? null,
+        source: 'manual',
+      });
+      if (!res.valid) {
+        setInputError(res.reason ?? 'Dados inválidos.');
+        return;
+      }
+      setSelectedWinningNum(null);
+      setQuickCommandInput('');
+      return;
+    }
+    const built = buildPreSessionBacBoRounds(parsed.items, rounds, 'append');
+    onImportRounds(built, { replace: false });
+    setQuickCommandInput('');
   };
 
   const handleTotalsSubmit = (e: React.FormEvent) => {
@@ -506,6 +563,72 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
   const { probabilities, strategies, streaks, ties, patterns, statistics, learning } = analysis;
   const roundCycle = getBacBoRoundCycleStatus(lastLiveResultAt, cycleNowMs ?? Date.now());
   const betStyle = betOptionStyle(strategies.recommendedBet);
+  const bankrollPlan = useMemo(
+    () => computeBankrollPlan(bankrollConfig, strategies.recommendedBet),
+    [bankrollConfig, strategies.recommendedBet]
+  );
+
+  // Top transições [NÚMERO, COR] aprendidas na memória global contínua
+  const topLearnedTransitions = useMemo(() => {
+    const rows: {
+      key: string;
+      label: string;
+      total: number;
+      counts: Record<BacBoOutcome, number>;
+      bestOutcome: BacBoOutcome;
+      bestPct: number;
+    }[] = [];
+    for (const [k, counts] of Object.entries(persistentMemory.numberColorTransitions)) {
+      const total = (counts.P ?? 0) + (counts.B ?? 0) + (counts.T ?? 0);
+      if (total < 2) continue;
+      const [numPart, colorPart] = k.split('_');
+      const colorName = colorPart === 'P' ? 'AZUL' : colorPart === 'B' ? 'VERMELHO' : 'EMPATE';
+      const bestOutcome: BacBoOutcome =
+        counts.P >= counts.B && counts.P >= counts.T ? 'P' : counts.B >= counts.T ? 'B' : 'T';
+      const bestPct = Math.round(((counts[bestOutcome] ?? 0) / total) * 100);
+      rows.push({
+        key: k,
+        label: `${numPart === 'ANY' ? '—' : numPart} ${colorName}`,
+        total,
+        counts,
+        bestOutcome,
+        bestPct,
+      });
+    }
+    return rows.sort((a, b) => b.total - a.total || b.bestPct - a.bestPct).slice(0, 8);
+  }, [persistentMemory]);
+
+  const handleCopyOneMessageIa = async () => {
+    const recent12 = rounds
+      .slice(-12)
+      .map(
+        (r) =>
+          `${r.winningTotal ?? '?'}${r.outcome === 'P' ? ' AZUL' : r.outcome === 'B' ? ' VERMELHO' : ' EMPATE'}`
+      )
+      .join(' | ');
+    const activeSignalsTxt = strategies.strategies
+      .filter((s) => s.currentSignal.active)
+      .map((s) => `${s.name} -> ${formatOutcomeShort(s.currentSignal.suggestion)} (${s.currentSignal.reason})`)
+      .join('; ');
+    const summaryText = [
+      '=== BASE BAC BO (SNIPER + ESTRUTURAL + PROTEÇÃO 10%) ===',
+      'Regras: Alternância (ignora/pausa 1 Tie) · Xadrez Posicional (linhas/colunas/números 2-12) · Surf (3ª-4ª casa, pausa 1 rodada após Empate, bloqueio total na 6ª+ casa) · Sniper 2x2x2 · Escadinha 3-2-1 · Corte Mínimo ' +
+        `${bankrollConfig.corteMinimoPct}% · Stake ${bankrollConfig.stakePct}% + ${bankrollConfig.tieProtectionPct}% Empate (90% devolução cor + 4x..88x).`,
+      `Sessão: Base ${baseCount} · Ao vivo ${sessionCount} · Memória Global ${persistentMemory.totalLearnedRounds} jogadas (${persistentMemory.sessionsCount} sessões).`,
+      `Últimas 12 [NÚMERO COR]: ${recent12 || 'Mesa vazia'}`,
+      `Leitura Atual: ${strategies.statusLabel} | Sugestão: ${strategies.recommendedLabel} (${strategies.confidencePct}%) | Surf: ${streaks.surf.status} (${streaks.surf.summary})`,
+      `Gale/Entrada: ${strategies.galeAdvice} | Banca: ${bankrollConfig.bancaAtual.toFixed(2)} (Stake Cor ${bankrollPlan.stakeCor.toFixed(2)} + Empate ${bankrollPlan.stakeEmpate.toFixed(2)})`,
+      activeSignalsTxt ? `Sinais Ativos: ${activeSignalsTxt}` : 'Sinais Ativos: Nenhum acima do corte.',
+      'Diretriz obrigatória: Tratar todas as leituras como critério de organização e disciplina, nunca como garantia matemática, pois cada lançamento de dados é aleatório e independente.',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopiedPromptMsg(true);
+      window.setTimeout(() => setCopiedPromptMsg(false), 2600);
+    } catch {
+      setOcrImageMsg('Não foi possível copiar automaticamente neste navegador.');
+    }
+  };
 
   // Garante 5 posições visíveis na barra das últimas 5 partidas
   const last5Slots = useMemo(() => {
@@ -540,10 +663,14 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 Erro: {statistics.overall.errorRatePct.toFixed(1)}% ({statistics.overall.misses})
               </span>
               <span aria-hidden="true">·</span>
+              <span className="text-blue-300 font-semibold">
+                Memória Global: {persistentMemory.totalLearnedRounds} ({persistentMemory.sessionsCount} sessões)
+              </span>
+              <span aria-hidden="true">·</span>
               <span className="text-slate-300">{strategies.marketRegimeLabel}</span>
             </div>
             <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-100">
-              Bac Bo Ao Vivo — Previsões, Surf &amp; Aprendizagem
+              Bac Bo Ao Vivo — Sniper, Grelha 2–12 &amp; Proteção de Banca
             </h1>
           </div>
 
@@ -589,10 +716,10 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
             <button
               type="button"
               onClick={onResetSessionOnly}
-              title="Mantém a base da mesa e zera as marcações ao vivo"
+              title="Apaga apenas a grelha e os dados desta sessão, mantendo toda a memória contínua global"
               className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Zerar 0%
+              Zerar Sessão (0%)
             </button>
 
             {!confirmReset ? (
@@ -892,11 +1019,25 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     Aposta Recomendada
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{strategies.statusLabel}</span>
+                  <span
+                    className={
+                      strategies.statusLabel === 'BLOQUEADO (SURF 6+)'
+                        ? 'text-red-400 font-bold'
+                        : strategies.statusLabel === 'CORTE ABAIXO DO MÍNIMO'
+                        ? 'text-amber-300 font-bold'
+                        : strategies.statusLabel === 'PADRÃO IDENTIFICADO'
+                        ? 'text-emerald-300 font-bold'
+                        : ''
+                    }
+                  >
+                    {strategies.statusLabel}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>
                     Estratégias: {strategies.agreeingCount}/{strategies.totalStrategies}
                   </span>
+                  <span aria-hidden="true">·</span>
+                  <span>Corte ≥ {strategies.corteMinimoPct}%</span>
                   {strategies.bestStrategyName && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -913,11 +1054,15 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   </span>
                   <div className="font-mono text-xs tabular-nums space-y-0.5">
                     <div className="text-slate-200 font-semibold">
-                      Confiança: {strategies.confidencePct}% · {strategies.stakeSplitLabel}
+                      Confiança: {strategies.confidencePct}% · {strategies.galeAdvice}
+                    </div>
+                    <div className="text-emerald-300">
+                      Stake Cor: {bankrollPlan.stakeCor.toFixed(2)} ({bankrollConfig.stakePct}%) · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
+                      {bankrollPlan.stakeEmpate.toFixed(2)}
                     </div>
                     {strategies.tieHedgeActive && (
                       <div className="text-amber-300">
-                        Proteção Dupla ativa (cobre o Amarelo / Empate 4:1–88:1)
+                        Retorno no Empate: 90% cor ({bankrollPlan.devolucaoCorEmpate.toFixed(2)}) + 4× a 88×
                       </div>
                     )}
                   </div>
@@ -947,10 +1092,30 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
               </div>
             </div>
 
+            {strategies.flipHandAlert && (
+              <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                <span>{strategies.flipHandAlert}</span>
+              </div>
+            )}
+
+            {strategies.blockedReason && (
+              <div className="rounded-lg border border-red-500/45 bg-red-500/10 px-4 py-2.5 text-xs text-red-200 flex items-center gap-2">
+                <Ban className="h-4 w-4 shrink-0 text-red-400" />
+                <span>
+                  <strong>Filtro de Segurança:</strong> {strategies.blockedReason}
+                </span>
+              </div>
+            )}
+
             {/* ALERTA DE SURF (MESMA COR SEGUIDA) */}
             <div
               className={`rounded-lg border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                streaks.surf.status === 'SURF_ATIVO'
+                streaks.surf.status === 'BLOQUEADO_6_MAIS'
+                  ? 'border-red-500/50 bg-red-500/15 text-red-200'
+                  : streaks.surf.status === 'PAUSA_EMPATE'
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                  : streaks.surf.status === 'SURF_ATIVO'
                   ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-200'
                   : streaks.surf.status === 'INICIO_SURF'
                   ? 'border-blue-500/45 bg-blue-500/10 text-blue-200'
@@ -963,7 +1128,11 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 <Flame className="h-4 w-4 shrink-0 text-amber-300" />
                 <span>
                   <strong className="uppercase">
-                    {streaks.surf.status === 'SURF_ATIVO'
+                    {streaks.surf.status === 'BLOQUEADO_6_MAIS'
+                      ? 'Surf Bloqueado (6+)'
+                      : streaks.surf.status === 'PAUSA_EMPATE'
+                      ? 'Pausa Obrigatória (Empate)'
+                      : streaks.surf.status === 'SURF_ATIVO'
                       ? 'Surf Ativo'
                       : streaks.surf.status === 'INICIO_SURF'
                       ? 'Possível Início de Surf'
@@ -1006,10 +1175,243 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   </strong>
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Nota: O modelo aprende com os padrões e sequências observados a cada jogada. Cada lançamento usa dados independentes; a casa mantém vantagem matemática a longo prazo.
+                  Diretriz: Leitura estrutural e gestão de banca são critérios de disciplina, nunca garantia matemática, pois cada lançamento de dados é aleatório e independente.
                 </div>
               </div>
             </div>
+          </section>
+
+          {/* PAINEL COMPACTO DE GESTÃO DE BANCA, CORTE MÍNIMO & PROTEÇÃO 10% */}
+          <section className="rounded-xl border border-slate-800 bg-[#131924] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-slate-100">
+                  <Wallet className="h-4 w-4 text-emerald-400" />
+                  <span>Banca &amp; Proteção:</span>
+                </span>
+                <span className="text-slate-300">
+                  Atual:{' '}
+                  <strong className="text-slate-100">{bankrollConfig.bancaAtual.toFixed(2)}</strong>
+                </span>
+                <span
+                  className={
+                    bankrollPlan.lucroSessao >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'
+                  }
+                >
+                  Sessão: {bankrollPlan.lucroSessao >= 0 ? '+' : ''}
+                  {bankrollPlan.lucroSessao.toFixed(2)} ({bankrollPlan.lucroSessaoPct.toFixed(1)}%)
+                </span>
+                <span className="text-amber-300">
+                  Stop Green: {bankrollConfig.stopGreenPct}% ({bankrollPlan.metaStopGreenValor.toFixed(0)})
+                </span>
+                <span
+                  className={
+                    bankrollPlan.status === 'STOP_LOSS'
+                      ? 'text-red-400 font-bold'
+                      : bankrollPlan.status === 'MODO_GORDURA'
+                      ? 'text-amber-300 font-bold'
+                      : bankrollPlan.status === 'STOP_GREEN_META'
+                      ? 'text-emerald-400 font-bold'
+                      : 'text-slate-300'
+                  }
+                >
+                  Estado:{' '}
+                  {bankrollPlan.status === 'STOP_GREEN_META'
+                    ? 'META BATIDA'
+                    : bankrollPlan.status === 'MODO_GORDURA'
+                    ? 'MODO GORDURA (50%)'
+                    : bankrollPlan.status === 'STOP_LOSS'
+                    ? 'STOP LOSS ATINGIDO'
+                    : 'OPERANDO'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeBankrollConfig({
+                      ...bankrollConfig,
+                      operandoGordura: !bankrollConfig.operandoGordura,
+                    })
+                  }
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                    bankrollConfig.operandoGordura
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-[#0B0F17] text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {bankrollConfig.operandoGordura ? 'Gordura ON (50%)' : 'Modo Gordura'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBankrollPanel((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <span>Configurar Banca &amp; Corte</span>
+                  {showBankrollPanel ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {showBankrollPanel && (
+              <div className="border-t border-slate-800 pt-3 space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Banca Inicial</label>
+                    <input
+                      type="number"
+                      min={1}
+                      step="any"
+                      value={bankrollConfig.bancaInicial}
+                      onChange={(e) => {
+                        const v = Math.max(1, Number(e.target.value) || 1);
+                        onChangeBankrollConfig({ ...bankrollConfig, bancaInicial: v });
+                      }}
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Banca Atual</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={bankrollConfig.bancaAtual}
+                      onChange={(e) => {
+                        const v = Math.max(0, Number(e.target.value) || 0);
+                        onChangeBankrollConfig({ ...bankrollConfig, bancaAtual: v });
+                      }}
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Stake Cor (1–5%)</label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={10}
+                      step={0.5}
+                      value={bankrollConfig.stakePct}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          stakePct: Math.min(10, Math.max(0.5, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Empate (% Cor)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      step={1}
+                      value={bankrollConfig.tieProtectionPct}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          tieProtectionPct: Math.min(30, Math.max(0, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Corte Mín. (%)</label>
+                    <input
+                      type="number"
+                      min={45}
+                      max={85}
+                      step={1}
+                      value={bankrollConfig.corteMinimoPct}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          corteMinimoPct: Math.min(85, Math.max(45, Number(e.target.value) || 58)),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Stop Green (%)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      step={0.5}
+                      value={bankrollConfig.stopGreenPct}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          stopGreenPct: Math.min(30, Math.max(1, Number(e.target.value) || 5)),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Stop Loss (%)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={50}
+                      step={1}
+                      value={bankrollConfig.stopLossPct}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          stopLossPct: Math.min(50, Math.max(5, Number(e.target.value) || 15)),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Gale Máx.</label>
+                    <select
+                      value={bankrollConfig.maxGale}
+                      onChange={(e) =>
+                        onChangeBankrollConfig({
+                          ...bankrollConfig,
+                          maxGale: Number(e.target.value) as 0 | 1 | 2,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
+                    >
+                      <option value={0}>G0 (Tiro Seco)</option>
+                      <option value={1}>G1 (Máx 1 Gale)</option>
+                      <option value={2}>G2 (Máx 2 Gales)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                  <span>
+                    Multiplicadores Empate: 6/7/8 → 4× · 5/9 → 6× · 4/10 → 10× · 3/11 → 25× · 2/12 → 88× (+90% devolução na cor)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeBankrollConfig({
+                        ...bankrollConfig,
+                        bancaInicial: bankrollConfig.bancaAtual,
+                        operandoGordura: false,
+                      })
+                    }
+                    className="text-amber-300 underline cursor-pointer"
+                  >
+                    Fixar Banca Atual como Nova Inicial
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* BARRA DAS 5 ÚLTIMAS PARTIDAS (CERTO / ERRADO) */}
@@ -1164,10 +1566,10 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-slate-100">
-                    Registar Resultado da Rodada
+                    Registar Resultado [NÚMERO 2–12] → [COR]
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Toque na cor que saiu na mesa para o aplicativo aprender e atualizar a próxima aposta.
+                    1º marque a soma (2 a 12) · 2º toque na cor para alimentar a grelha numérica e a memória global.
                   </p>
                 </div>
                 <span
@@ -1183,29 +1585,88 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => handleQuickOutcome('P')}
-                  className="rounded-lg border border-blue-400/60 bg-blue-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-blue-500 transition-colors cursor-pointer"
-                >
-                  + AZUL
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickOutcome('T')}
-                  className="rounded-lg border border-amber-400/60 bg-amber-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-amber-500 transition-colors cursor-pointer"
-                >
-                  + AMARELO
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickOutcome('B')}
-                  className="rounded-lg border border-red-400/60 bg-[#B91C1C] py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-red-600 transition-colors cursor-pointer"
-                >
-                  + VERMELHO
-                </button>
+              {/* PASSO 1: SELETOR NUMÉRICO 2 A 12 */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                  <span>1. Número da Rodada (2–12):</span>
+                  {selectedWinningNum !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedWinningNum(null)}
+                      className="text-amber-300 underline cursor-pointer"
+                    >
+                      Selecionado: {selectedWinningNum} (limpar)
+                    </button>
+                  ) : (
+                    <span>Opcional — toque para incluir</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-6 sm:grid-cols-11 gap-1.5">
+                  {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => {
+                    const active = selectedWinningNum === n;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setSelectedWinningNum(active ? null : n)}
+                        className={`rounded-md border py-2 font-mono text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                          active
+                            ? 'border-amber-400 bg-amber-400 text-slate-950'
+                            : 'border-slate-700 bg-[#0B0F17] text-slate-200 hover:border-slate-500 hover:bg-slate-800'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+
+              {/* PASSO 2: COR DA RODADA */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-mono text-slate-400">2. Cor Vencedora:</div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleQuickOutcome('P')}
+                    className="rounded-lg border border-blue-400/60 bg-blue-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                  >
+                    + AZUL{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickOutcome('T')}
+                    className="rounded-lg border border-amber-400/60 bg-amber-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-amber-500 transition-colors cursor-pointer"
+                  >
+                    + AMARELO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickOutcome('B')}
+                    className="rounded-lg border border-red-400/60 bg-[#B91C1C] py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-red-600 transition-colors cursor-pointer"
+                  >
+                    + VERMELHO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                  </button>
+                </div>
+              </div>
+
+              {/* COMANDO RÁPIDO TEXTO EX: "8 AZUL" */}
+              <form onSubmit={handleQuickCommandSubmit} className="flex gap-2">
+                <input
+                  type="text"
+                  value={quickCommandInput}
+                  onChange={(e) => setQuickCommandInput(e.target.value)}
+                  placeholder='Comando rápido: "8 AZUL", "10 VERMELHO", "7 EMPATE"'
+                  className="flex-1 rounded-lg border border-slate-700 bg-[#0B0F17] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700 cursor-pointer shrink-0"
+                >
+                  Registar
+                </button>
+              </form>
+              {inputError && <p className="text-xs text-red-400">{inputError}</p>}
 
               {onChangeBacBoScanMode && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs">
@@ -1612,6 +2073,116 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
       {/* SECÇÃO 3: ESTRATÉGIAS ADAPTATIVAS, APRENDIZAGEM E HISTÓRICO */}
       {activeTab === 'learning' && (
         <div className="space-y-5">
+          {/* MEMÓRIA CONTÍNUA GLOBAL & EXPORTAÇÃO 1 MENSAGEM IA */}
+          <section className="rounded-xl border border-blue-500/35 bg-[#131924] p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Memória Contínua Entre Sessões &amp; Exportação IA (1 Mensagem)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Mesmo ao clicar em Zerar Sessão (0%), todas as frequências e transições [Número, Cor] ficam guardadas para calibrar as próximas sessões.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyOneMessageIa}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer shrink-0"
+                >
+                  {copiedPromptMsg ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {copiedPromptMsg ? 'Resumo IA Copiado!' : 'Copiar Resumo IA (1 Mensagem)'}
+                  </span>
+                </button>
+
+                {!confirmClearMemory ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearMemory(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B0F17] px-3 py-2 text-xs font-medium text-slate-300 hover:border-red-500/50 hover:text-red-300 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Limpar Memória Global</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearPersistentMemory();
+                        setConfirmClearMemory(false);
+                      }}
+                      className="rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
+                    >
+                      Confirmar Apagar Memória
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearMemory(false)}
+                      className="rounded-lg border border-slate-700 px-2.5 py-2 text-xs text-slate-300 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400 font-sans">Jogadas Aprendidas</div>
+                <div className="mt-1 text-lg font-bold text-slate-100">
+                  {persistentMemory.totalLearnedRounds}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400 font-sans">Sessões Acumuladas</div>
+                <div className="mt-1 text-lg font-bold text-blue-300">
+                  {persistentMemory.sessionsCount}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400 font-sans">Histórico Global (Az/Vm)</div>
+                <div className="mt-1 text-sm font-bold text-slate-100">
+                  <span className="text-blue-400">{persistentMemory.outcomeCounts.P}</span> /{' '}
+                  <span className="text-red-400">{persistentMemory.outcomeCounts.B}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400 font-sans">Empates Globais</div>
+                <div className="mt-1 text-lg font-bold text-amber-300">
+                  {persistentMemory.outcomeCounts.T}
+                </div>
+              </div>
+            </div>
+
+            {topLearnedTransitions.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Transições [Número, Cor] Mais Frequentes na Memória Global:
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                  {topLearnedTransitions.map((tr) => (
+                    <div
+                      key={tr.key}
+                      className="rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-slate-200 font-bold">{tr.label}</span>
+                      <span className="text-emerald-300">
+                        → {formatOutcomeShort(tr.bestOutcome)} ({tr.bestPct}% · n={tr.total})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Ranking Online de Estratégias (Aprende a cada jogada) */}
           <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">

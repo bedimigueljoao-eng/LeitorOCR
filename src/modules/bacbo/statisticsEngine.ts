@@ -67,15 +67,18 @@ export function computeBacBoStatistics(
   const len5Plus = makeStat('Corridas 5x+');
 
   const patternCategories = [
+    'Sniper 2x2x2',
+    'Escadinha 3-2-1',
     'Surf',
     'Quebra de Surf',
+    'Números Iguais',
+    'Números Opostos',
+    'Xadrez',
     'Ping-Pong',
     'Padrão 2-1',
     'Repetição',
     'Alternância',
     'Aprendizagem',
-    'Padrões de Linha',
-    'Padrões de Totais',
   ];
   const byPatternMap = new Map<string, BreakdownStat>();
   for (const cat of patternCategories) byPatternMap.set(cat, makeStat(cat));
