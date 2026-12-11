@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Ban,
+  BarChart3,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,16 +15,21 @@ import {
   FlaskConical,
   Layers,
   Plus,
+  Puzzle,
   RotateCcw,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   TrendingUp,
   Undo2,
   Upload,
+  Volume2,
+  VolumeX,
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { RoadScoreboard } from './RoadScoreboard';
 import {
   BacBoBankrollConfig,
   BacBoBetOption,
@@ -89,6 +95,25 @@ interface BacBoDashboardProps {
   onChangeBankrollConfig: (next: BacBoBankrollConfig) => void;
   bacboScanMode?: 'auto' | 'blocks' | 'bead_plate';
   onChangeBacBoScanMode?: (mode: 'auto' | 'blocks' | 'bead_plate') => void;
+  showEdgePanel?: boolean;
+  onToggleEdgePanel?: (open?: boolean) => void;
+  edgeBridgeInfo?: {
+    token: string | null;
+    extensionInstalled: boolean;
+    extensionActive: boolean;
+    autoIntake: boolean;
+    lastEventSummary: string | null;
+    pairMessage: string | null;
+  };
+  onToggleEdgeAutoIntake?: (auto: boolean) => void;
+  onPairEdgeExtension?: () => void;
+  onCorrectLastRound?: (correction: {
+    outcome?: BacBoOutcome | null;
+    playerTotal?: number | null;
+    bankerTotal?: number | null;
+    winningTotal?: number | null;
+    note?: string | null;
+  }) => { valid: boolean; reason?: string };
 }
 
 function outcomeStyle(outcome: BacBoOutcome | 'NONE') {
@@ -192,11 +217,32 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
   onChangeBankrollConfig,
   bacboScanMode = 'auto',
   onChangeBacBoScanMode,
+  showEdgePanel = false,
+  onToggleEdgePanel,
+  edgeBridgeInfo,
+  onToggleEdgeAutoIntake,
+  onPairEdgeExtension,
+  onCorrectLastRound,
 }) => {
   const [selectedWinningNum, setSelectedWinningNum] = useState<number | null>(null);
+  const [edgeCorrectOpen, setEdgeCorrectOpen] = useState(false);
+  const [edgeCorrP, setEdgeCorrP] = useState('');
+  const [edgeCorrB, setEdgeCorrB] = useState('');
+  const [edgeCorrMsg, setEdgeCorrMsg] = useState<string | null>(null);
+  const [copiedEdgeToken, setCopiedEdgeToken] = useState(false);
+  const [downloadingEdgeZip, setDownloadingEdgeZip] = useState(false);
+  const [edgeZipError, setEdgeZipError] = useState<string | null>(null);
   const [countAsPlacedBet, setCountAsPlacedBet] = useState(true);
   const [quickCommandInput, setQuickCommandInput] = useState('');
   const [showBankrollPanel, setShowBankrollPanel] = useState(false);
+  const [gridViewMode, setGridViewMode] = useState<'bead' | 'roads'>('bead');
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('roletavision_sound_alerts_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [copiedPromptMsg, setCopiedPromptMsg] = useState(false);
   const [confirmClearMemory, setConfirmClearMemory] = useState(false);
   const [showTotalsForm, setShowTotalsForm] = useState(false);
@@ -229,6 +275,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+  const prevDecisionRef = useRef<string | null>(null);
 
   const handleQuickOutcome = (outcome: BacBoOutcome) => {
     setInputError(null);
@@ -495,6 +542,53 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
     setTestReport(report);
   };
 
+  const handleDownloadEdgeZip = async () => {
+    setEdgeZipError(null);
+    setDownloadingEdgeZip(true);
+    try {
+      const candidates = ['/api/edge-extension/download', '/RoletaVision-Edge-Extension.zip'];
+      let validBytes: ArrayBuffer | null = null;
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) continue;
+          const ab = await res.arrayBuffer();
+          const buf = new Uint8Array(ab);
+          // Verify PKZIP signature (0x50 0x4B 0x03 0x04)
+          if (
+            buf.length >= 64 &&
+            buf[0] === 0x50 &&
+            buf[1] === 0x4b &&
+            buf[2] === 0x03 &&
+            buf[3] === 0x04
+          ) {
+            validBytes = ab;
+            break;
+          }
+        } catch {
+          // try fallback
+        }
+      }
+      if (!validBytes) {
+        setEdgeZipError(
+          'Não foi possível obter um arquivo .zip válido do servidor neste momento.'
+        );
+        return;
+      }
+      const blob = new Blob([validBytes], { type: 'application/zip' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = 'RoletaVision-Edge-Extension.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    } finally {
+      setDownloadingEdgeZip(false);
+    }
+  };
+
   const handleDownloadBackupJson = () => {
     const payload = createBackupPayload(rounds);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -573,6 +667,131 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
     () => computeBankrollPlan(bankrollConfig, strategies.recommendedBet),
     [bankrollConfig, strategies.recommendedBet]
   );
+
+  // Curva de evolução da banca na sessão (para gráfico inline SVG)
+  const equityCurvePoints = useMemo(() => {
+    const pts: number[] = [bankrollConfig.bancaInicial];
+    for (const r of rounds) {
+      if (r.bankrollSnapshotBefore && r.bankrollSnapshotBefore.deltaApplied !== 0) {
+        pts.push(
+          Number(
+            Math.max(
+              0,
+              r.bankrollSnapshotBefore.bancaAtual + r.bankrollSnapshotBefore.deltaApplied
+            ).toFixed(2)
+          )
+        );
+      }
+    }
+    if (
+      pts.length === 1 &&
+      Math.abs(bankrollConfig.bancaAtual - bankrollConfig.bancaInicial) >= 0.01
+    ) {
+      pts.push(bankrollConfig.bancaAtual);
+    } else if (
+      pts.length > 1 &&
+      Math.abs(pts[pts.length - 1] - bankrollConfig.bancaAtual) >= 0.01
+    ) {
+      pts.push(bankrollConfig.bancaAtual);
+    }
+    return pts;
+  }, [rounds, bankrollConfig.bancaInicial, bankrollConfig.bancaAtual]);
+
+  // Alerta sonoro discreto (Web Audio API) ao passar de NÃO APOSTAR para PODES APOSTAR
+  useEffect(() => {
+    const prev = prevDecisionRef.current;
+    prevDecisionRef.current = strategies.entryDecision;
+    if (
+      !soundAlertsEnabled ||
+      prev !== 'NAO_APOSTAR' ||
+      strategies.entryDecision !== 'PODES_APOSTAR' ||
+      bankrollPlan.status === 'STOP_LOSS'
+    ) {
+      return;
+    }
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur);
+      };
+      playTone(659.25, now, 0.14);
+      playTone(880, now + 0.11, 0.22);
+      window.setTimeout(() => void ctx.close(), 500);
+    } catch {
+      // ignore audio restrictions
+    }
+  }, [strategies.entryDecision, soundAlertsEnabled, bankrollPlan.status]);
+
+  // Atalhos rápidos de teclado na Mesa ao Vivo (1=Azul, 2=Amarelo, 3=Vermelho, Ctrl+Z=Desfazer)
+  const quickHandlerRef = useRef({
+    onOutcome: handleQuickOutcome,
+    onUndo: onUndoLast,
+  });
+  quickHandlerRef.current = {
+    onOutcome: handleQuickOutcome,
+    onUndo: onUndoLast,
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'live') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        quickHandlerRef.current.onUndo();
+        return;
+      }
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === '1') {
+        e.preventDefault();
+        quickHandlerRef.current.onOutcome('P');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        quickHandlerRef.current.onOutcome('T');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        quickHandlerRef.current.onOutcome('B');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab]);
+
+  const toggleSoundAlerts = () => {
+    setSoundAlertsEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('roletavision_sound_alerts_v1', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // Top transições [NÚMERO, COR] aprendidas na memória global contínua
   const topLearnedTransitions = useMemo(() => {
@@ -709,6 +928,43 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
             >
               <Upload className="h-3.5 w-3.5" />
               <span>Carregar Print (Resultados)</span>
+            </button>
+
+            {onToggleEdgePanel && (
+              <button
+                type="button"
+                onClick={() => onToggleEdgePanel(!showEdgePanel)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showEdgePanel
+                    ? 'border-blue-400 bg-blue-600 text-white'
+                    : edgeBridgeInfo?.extensionActive
+                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'border-slate-700 bg-[#0B0F17] text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Puzzle className="h-3.5 w-3.5" />
+                <span>
+                  {edgeBridgeInfo?.extensionActive ? 'Edge Ativa' : 'Extensão Edge'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleSoundAlerts}
+              title="Alerta sonoro discreto quando surgir PODES APOSTAR"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                soundAlertsEnabled
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-[#0B0F17] text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {soundAlertsEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">{soundAlertsEnabled ? 'Som ON' : 'Som OFF'}</span>
             </button>
 
             <button
@@ -1023,41 +1279,307 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         </section>
       )}
 
+      {/* PAINEL DA EXTENSÃO MICROSOFT EDGE (KWANZABET AO VIVO) */}
+      {showEdgePanel && onToggleEdgePanel && (
+        <section className="rounded-xl border border-blue-500/40 bg-[#131924] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
+                <span>Microsoft Edge (Manifest V3)</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    edgeBridgeInfo?.extensionActive
+                      ? 'text-emerald-400 font-semibold'
+                      : edgeBridgeInfo?.extensionInstalled
+                      ? 'text-blue-300 font-semibold'
+                      : 'text-amber-300'
+                  }
+                >
+                  {edgeBridgeInfo?.extensionActive
+                    ? 'Conectada à mesa Kwanzabet'
+                    : edgeBridgeInfo?.extensionInstalled
+                    ? 'Extensão detetada neste navegador'
+                    : 'Aguardando extensão Edge'}
+                </span>
+              </div>
+              <h2 className="text-base font-semibold text-slate-100 mt-0.5">
+                Leitura Automática e Manual na Kwanza Bet via Extensão Edge
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Os 3 leitores posicionáveis e o painel flutuante recolhem os dados e enviam para este motor sem alterar estratégias ou cálculos.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadingEdgeZip}
+                onClick={() => void handleDownloadEdgeZip()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  {downloadingEdgeZip ? 'Empacotando .zip...' : 'Baixar Extensão Edge (.zip)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleEdgePanel(false)}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-200">Pareamento &amp; Modo de Recepção</span>
+                {onToggleEdgeAutoIntake && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleEdgeAutoIntake(!edgeBridgeInfo?.autoIntake)}
+                    className={`rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                      edgeBridgeInfo?.autoIntake
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                    }`}
+                  >
+                    {edgeBridgeInfo?.autoIntake ? 'Recepção: Automática' : 'Recepção: Apenas Manual'}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5 font-mono text-[11px] text-slate-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">URL da Aplicação:</span>
+                  <span className="truncate">{typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Código da Ponte:</span>
+                  <span className="text-amber-300 truncate max-w-[200px]">
+                    {edgeBridgeInfo?.token ?? 'Indisponível em modo offline'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onPairEdgeExtension && (
+                  <button
+                    type="button"
+                    onClick={onPairEdgeExtension}
+                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 cursor-pointer"
+                  >
+                    Parear Extensão Agora
+                  </button>
+                )}
+                {edgeBridgeInfo?.token && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(edgeBridgeInfo.token || '');
+                      setCopiedEdgeToken(true);
+                      window.setTimeout(() => setCopiedEdgeToken(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    {copiedEdgeToken ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedEdgeToken ? 'Código Copiado' : 'Copiar Código'}</span>
+                  </button>
+                )}
+                {onCorrectLastRound && rounds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEdgeCorrectOpen((v) => !v);
+                      setEdgeCorrMsg(null);
+                    }}
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    Corrigir Última Jogada
+                  </button>
+                )}
+              </div>
+
+              {edgeZipError && (
+                <div className="text-[11px] text-red-400">{edgeZipError}</div>
+              )}
+              {edgeBridgeInfo?.pairMessage && (
+                <div className="text-[11px] text-emerald-300">{edgeBridgeInfo.pairMessage}</div>
+              )}
+              {edgeBridgeInfo?.lastEventSummary && (
+                <div className="text-[11px] text-blue-300 font-mono">
+                  Última sincronização: {edgeBridgeInfo.lastEventSummary}
+                </div>
+              )}
+
+              {edgeCorrectOpen && rounds.length > 0 && onCorrectLastRound && (
+                <div className="border-t border-slate-800 pt-3 space-y-2">
+                  <div className="text-[11px] text-slate-300">
+                    Corrigir Jogada #{rounds[rounds.length - 1].roundNumber} (o registo original fica preservado em auditoria):
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="number"
+                      min={2}
+                      max={12}
+                      value={edgeCorrP}
+                      onChange={(e) => setEdgeCorrP(e.target.value)}
+                      placeholder="Jogador (2-12)"
+                      className="w-28 rounded border border-slate-700 bg-[#131924] px-2 py-1 font-mono text-xs text-slate-100"
+                    />
+                    <input
+                      type="number"
+                      min={2}
+                      max={12}
+                      value={edgeCorrB}
+                      onChange={(e) => setEdgeCorrB(e.target.value)}
+                      placeholder="Banca (2-12)"
+                      className="w-28 rounded border border-slate-700 bg-[#131924] px-2 py-1 font-mono text-xs text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pv = Number(edgeCorrP);
+                        const bv = Number(edgeCorrB);
+                        if (!Number.isInteger(pv) || !Number.isInteger(bv) || pv < 2 || pv > 12 || bv < 2 || bv > 12) {
+                          setEdgeCorrMsg('Informe valores inteiros entre 2 e 12 para Jogador e Banca.');
+                          return;
+                        }
+                        const res = onCorrectLastRound({
+                          playerTotal: pv,
+                          bankerTotal: bv,
+                          note: 'Correção manual no painel da aplicação',
+                        });
+                        setEdgeCorrMsg(res.valid ? `Corrigida para ${pv}×${bv} (original guardado).` : res.reason ?? 'Erro');
+                        if (res.valid) {
+                          setEdgeCorrP('');
+                          setEdgeCorrB('');
+                        }
+                      }}
+                      className="rounded bg-amber-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                    >
+                      Aplicar Placar
+                    </button>
+                  </div>
+                  {edgeCorrMsg && <div className="text-[11px] text-amber-300">{edgeCorrMsg}</div>}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-2 text-slate-300 leading-relaxed">
+              <div className="font-semibold text-slate-100">Como instalar e usar no Microsoft Edge</div>
+              <ol className="space-y-1.5 text-[11px] list-decimal pl-4">
+                <li>
+                  Clique em <strong className="text-slate-100">Baixar Extensão Edge (.zip)</strong> acima e extraia a pasta no computador (ou use a pasta <span className="font-mono text-amber-300">edge-extension/</span> do projeto).
+                </li>
+                <li>
+                  No Microsoft Edge, abra <span className="font-mono text-blue-300">edge://extensions</span>, ative o <strong className="text-slate-100">Modo de programador</strong> e clique em <strong className="text-slate-100">Carregar sem pacote</strong> selecionando a pasta extraída.
+                </li>
+                <li>
+                  Mantenha esta aba aberta e clique em <strong className="text-slate-100">Parear Extensão Agora</strong> (ou cole a URL e o Código no ícone da extensão no Edge).
+                </li>
+                <li>
+                  Abra o <strong className="text-slate-100">Bac Bo Ao Vivo</strong> na Kwanza Bet: posicione o <strong>Leitor 1</strong> (Grelha dos Números), <strong>Leitor 2</strong> (Gráfico de Sequências) e <strong>Leitor 3</strong> (Placar Jogador | Banca), clique em <strong className="text-slate-100">Travar</strong> para apostar livremente e acompanhe o painel flutuante.
+                </li>
+              </ol>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* SECÇÃO PRINCIPAL: MESA AO VIVO */}
       {activeTab === 'live' && (
         <div className="space-y-5">
-          {/* HERO: APOSTA RECOMENDADA (SINGLE OU DUPLA) + ALERTA DE SURF */}
+          {/* HERO: APOSTA RECOMENDADA (SINGLE OU DUPLA) + GUARDRAIL DE BANCA */}
           <section className={`rounded-xl border p-5 space-y-4 ${betStyle.panel}`}>
+            {(bankrollPlan.status === 'STOP_LOSS' || bankrollPlan.status === 'STOP_GREEN_META') && (
+              <div
+                className={`rounded-lg border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                  bankrollPlan.status === 'STOP_LOSS'
+                    ? 'border-red-500/60 bg-red-950/40 text-red-200'
+                    : 'border-emerald-500/60 bg-emerald-950/40 text-emerald-200'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">
+                      {bankrollPlan.status === 'STOP_LOSS'
+                        ? 'STOP LOSS ATINGIDO — Proteção de Banca Ativa'
+                        : 'META STOP GREEN ATINGIDA — Proteja o Lucro'}
+                    </div>
+                    <div className="opacity-90 mt-0.5">
+                      {bankrollPlan.status === 'STOP_LOSS'
+                        ? `Banca atual (${bankrollConfig.bancaAtual.toFixed(2)}) atingiu o limite de proteção (${bankrollPlan.limiteStopLossValor.toFixed(2)}). Encerre a sessão ou reajuste a banca manualmente.`
+                        : `Lucro de +${bankrollPlan.lucroSessaoPct.toFixed(1)}% atingiu a meta. Recomenda-se encerrar ou reduzir a stake para 50% (Modo Gordura).`}
+                    </div>
+                  </div>
+                </div>
+                {bankrollPlan.status === 'STOP_GREEN_META' && !bankrollConfig.operandoGordura && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeBankrollConfig({ ...bankrollConfig, operandoGordura: true })
+                    }
+                    className="rounded-md bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300 shrink-0 cursor-pointer"
+                  >
+                    Ativar Gordura (50%)
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Decisão Explícita de Entrada: PODES APOSTAR vs NÃO APOSTAR */}
             <div
               className={`rounded-lg border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                strategies.entryDecision === 'PODES_APOSTAR'
+                bankrollPlan.status === 'STOP_LOSS'
+                  ? 'border-red-500/55 bg-red-950/25 text-red-200'
+                  : strategies.entryDecision === 'PODES_APOSTAR'
                   ? 'border-emerald-500/60 bg-emerald-950/35 text-emerald-200'
                   : 'border-amber-500/45 bg-amber-950/20 text-amber-200'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                {strategies.entryDecision === 'PODES_APOSTAR' ? (
+                {bankrollPlan.status === 'STOP_LOSS' ? (
+                  <Ban className="h-5 w-5 text-red-400 shrink-0" />
+                ) : strategies.entryDecision === 'PODES_APOSTAR' ? (
                   <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
                 ) : (
                   <Ban className="h-5 w-5 text-amber-300 shrink-0" />
                 )}
                 <div>
                   <div className="font-display text-sm sm:text-base font-bold tracking-wide">
-                    {strategies.entryDecision === 'PODES_APOSTAR'
+                    {bankrollPlan.status === 'STOP_LOSS'
+                      ? 'PAUSA OBRIGATÓRIA — STOP LOSS DA SESSÃO'
+                      : strategies.entryDecision === 'PODES_APOSTAR'
                       ? 'PODES APOSTAR — Critérios Validados'
                       : 'NÃO APOSTAR — AGUARDAR MELHOR CENÁRIO'}
                   </div>
                   <div className="text-[11px] opacity-85">
-                    {strategies.entryDecision === 'PODES_APOSTAR'
+                    {bankrollPlan.status === 'STOP_LOSS'
+                      ? 'Disciplina acima de tudo: não force entradas abaixo do limite Stop Loss.'
+                      : strategies.entryDecision === 'PODES_APOSTAR'
                       ? `${strategies.agreeingCount} estratégias convergentes + Estradas Derivadas alinhadas + cenário Xadrez positivo.`
                       : 'O motor exige alinhamento multi-critério sólido para evitar apostas em ruído aleatório.'}
                   </div>
                 </div>
               </div>
-              <div className="font-mono text-xs font-bold tabular-nums shrink-0">
-                {strategies.entryGateChecks.filter((g) => g.passed).length}/
-                {strategies.entryGateChecks.length} critérios
+              <div className="flex items-center gap-3 font-mono text-xs font-bold tabular-nums shrink-0">
+                <span
+                  className={
+                    bankrollPlan.galeStep > 0 ? 'text-amber-300' : 'text-slate-300'
+                  }
+                >
+                  {bankrollPlan.galeStep === 0
+                    ? 'Passo: G0 (1×)'
+                    : `Passo: G${bankrollPlan.galeStep} (${bankrollPlan.galeMultiplier}×)`}
+                </span>
+                <span>
+                  {strategies.entryGateChecks.filter((g) => g.passed).length}/
+                  {strategies.entryGateChecks.length} critérios
+                </span>
               </div>
             </div>
 
@@ -1124,8 +1646,10 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                       </div>
                     )}
                     <div className="text-emerald-300">
-                      Stake Cor: {bankrollPlan.stakeCor.toFixed(2)} ({bankrollConfig.stakePct}%) · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
-                      {bankrollPlan.stakeEmpate.toFixed(2)}
+                      Stake Cor ({bankrollPlan.galeStep === 0 ? 'G0' : `G${bankrollPlan.galeStep}`}):{' '}
+                      {bankrollPlan.stakeCor.toFixed(2)} · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
+                      {bankrollPlan.stakeEmpate.toFixed(2)} · Total:{' '}
+                      {bankrollPlan.totalRisco.toFixed(2)}
                     </div>
                     {strategies.tieHedgeActive && (
                       <div className="text-amber-300">
@@ -1420,7 +1944,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
             </div>
           </section>
 
-          {/* PAINEL COMPACTO DE GESTÃO DE BANCA, CORTE MÍNIMO & PROTEÇÃO 10% */}
+          {/* PAINEL COMPACTO DE GESTÃO DE BANCA, GALE, CURVA DA SESSÃO & PROTEÇÃO 10% */}
           <section className="rounded-xl border border-slate-800 bg-[#131924] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
@@ -1439,6 +1963,13 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 >
                   Sessão: {bankrollPlan.lucroSessao >= 0 ? '+' : ''}
                   {bankrollPlan.lucroSessao.toFixed(2)} ({bankrollPlan.lucroSessaoPct.toFixed(1)}%)
+                </span>
+                <span
+                  className={
+                    bankrollPlan.galeStep > 0 ? 'text-amber-300 font-bold' : 'text-slate-300'
+                  }
+                >
+                  Gale: G{bankrollPlan.galeStep} ({bankrollPlan.galeMultiplier}×)
                 </span>
                 <span className="text-amber-300">
                   Stop Green: {bankrollConfig.stopGreenPct}% ({bankrollPlan.metaStopGreenValor.toFixed(0)})
@@ -1465,7 +1996,21 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {bankrollPlan.galeStep > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeBankrollConfig({
+                        ...bankrollConfig,
+                        galeStep: 0,
+                      })
+                    }
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    Voltar p/ G0
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -1496,6 +2041,69 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </button>
               </div>
             </div>
+
+            {equityCurvePoints.length >= 2 && (() => {
+              const vals = [...equityCurvePoints, bankrollPlan.metaStopGreenValor, bankrollPlan.limiteStopLossValor];
+              const minVal = Math.min(...vals) * 0.995;
+              const maxVal = Math.max(...vals) * 1.005;
+              const span = Math.max(1, maxVal - minVal);
+              const w = 640;
+              const h = 64;
+              const toY = (v: number) => h - 6 - ((v - minVal) / span) * (h - 12);
+              const coords = equityCurvePoints.map((v, i) => {
+                const x = (i / Math.max(1, equityCurvePoints.length - 1)) * (w - 16) + 8;
+                const y = toY(v);
+                return `${x.toFixed(1)},${y.toFixed(1)}`;
+              });
+              const greenY = toY(bankrollPlan.metaStopGreenValor);
+              const lossY = toY(bankrollPlan.limiteStopLossValor);
+              const positive = bankrollConfig.bancaAtual >= bankrollConfig.bancaInicial;
+              return (
+                <div className="border-t border-slate-800/80 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 mb-1">
+                    <span>Curva da Banca na Sessão ({equityCurvePoints.length - 1} movimentação/ões)</span>
+                    <span className="tabular-nums">
+                      Stop Loss: {bankrollPlan.limiteStopLossValor.toFixed(0)} · Stop Green:{' '}
+                      {bankrollPlan.metaStopGreenValor.toFixed(0)}
+                    </span>
+                  </div>
+                  <svg
+                    viewBox={`0 0 ${w} ${h}`}
+                    className="w-full h-14 rounded-md bg-[#0B0F17] border border-slate-800/80"
+                    preserveAspectRatio="none"
+                  >
+                    <line
+                      x1="0"
+                      y1={greenY}
+                      x2={w}
+                      y2={greenY}
+                      stroke="#10B981"
+                      strokeOpacity="0.35"
+                      strokeDasharray="4 4"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="0"
+                      y1={lossY}
+                      x2={w}
+                      y2={lossY}
+                      stroke="#EF4444"
+                      strokeOpacity="0.35"
+                      strokeDasharray="4 4"
+                      strokeWidth="1"
+                    />
+                    <polyline
+                      fill="none"
+                      stroke={positive ? '#10B981' : '#EF4444'}
+                      strokeWidth="2.2"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={coords.join(' ')}
+                    />
+                  </svg>
+                </div>
+              );
+            })()}
 
             {showBankrollPanel && (
               <div className="border-t border-slate-800 pt-3 space-y-3">
@@ -1884,23 +2492,32 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => handleQuickOutcome('P')}
-                    className="rounded-lg border border-blue-400/60 bg-blue-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                    className="rounded-lg border border-blue-400/60 bg-blue-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-blue-500 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    + AZUL{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                    <span>+ AZUL{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}</span>
+                    <kbd className="hidden sm:inline rounded bg-blue-900/60 px-1.5 py-0.5 font-mono text-[10px] text-blue-100">
+                      1
+                    </kbd>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickOutcome('T')}
-                    className="rounded-lg border border-amber-400/60 bg-amber-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-amber-500 transition-colors cursor-pointer"
+                    className="rounded-lg border border-amber-400/60 bg-amber-600 py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-amber-500 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    + AMARELO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                    <span>+ AMARELO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}</span>
+                    <kbd className="hidden sm:inline rounded bg-amber-900/60 px-1.5 py-0.5 font-mono text-[10px] text-amber-100">
+                      2
+                    </kbd>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickOutcome('B')}
-                    className="rounded-lg border border-red-400/60 bg-[#B91C1C] py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-red-600 transition-colors cursor-pointer"
+                    className="rounded-lg border border-red-400/60 bg-[#B91C1C] py-3.5 text-xs sm:text-sm font-bold text-white hover:bg-red-600 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    + VERMELHO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}
+                    <span>+ VERMELHO{selectedWinningNum !== null ? ` (${selectedWinningNum})` : ''}</span>
+                    <kbd className="hidden sm:inline rounded bg-red-950/60 px-1.5 py-0.5 font-mono text-[10px] text-red-100">
+                      3
+                    </kbd>
                   </button>
                 </div>
               </div>
@@ -2054,9 +2671,35 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
 
             <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-100">
-                  Grelha de Resultados · Bead Plate (6 Linhas)
-                </h2>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-base font-semibold text-slate-100">
+                    Grelha da Mesa
+                  </h2>
+                  <div className="inline-flex rounded-lg border border-slate-800 bg-[#0B0F17] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setGridViewMode('bead')}
+                      className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
+                        gridViewMode === 'bead'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Bead Plate (6L)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGridViewMode('roads')}
+                      className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
+                        gridViewMode === 'roads'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Big Road + Derivadas
+                    </button>
+                  </div>
+                </div>
                 <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
                   <span className="text-emerald-400">✓ {statistics.overall.hits}</span>
                   <span className="text-red-400">✕ {statistics.overall.misses}</span>
@@ -2078,6 +2721,8 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     <span>Carregar Print dos Resultados</span>
                   </button>
                 </div>
+              ) : gridViewMode === 'roads' ? (
+                <RoadScoreboard derivedRoads={derivedRoads} compact />
               ) : (
                 <div className="overflow-x-auto pb-1">
                   <div className="inline-flex gap-1.5">
@@ -2156,7 +2801,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     : 'Nenhum'}
                 </div>
                 <div>
-                  OCR: {scanDebug.lastReadTime} · {scanDebug.lastOutcomeLabel}
+                  Atalhos: 1 Az · 2 Am · 3 Vm · OCR: {scanDebug.lastReadTime}
                 </div>
               </div>
             </div>
@@ -2183,67 +2828,53 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
 
             <p className="text-xs text-slate-300">{derivedRoads.summary}</p>
 
-            {derivedRoads.bigRoadColumns.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-mono text-slate-400">
-                  Últimas colunas da Big Road (Profundidade P/B):
-                </div>
-                <div className="flex flex-wrap gap-1.5 font-mono text-xs tabular-nums">
-                  {derivedRoads.bigRoadColumns.slice(-16).map((col, idx) => (
-                    <span
-                      key={`${col.startRoundIndex}-${idx}`}
-                      className={`rounded border px-2 py-1 font-bold ${
-                        col.side === 'P'
-                          ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
-                          : 'border-red-500/40 bg-red-500/15 text-red-300'
-                      }`}
-                    >
-                      {col.side === 'P' ? 'Az' : 'Vm'} {col.length}×
-                      {col.tieCount > 0 ? ` (+${col.tieCount}T)` : ''}
-                    </span>
-                  ))}
-                </div>
+            {derivedRoads.bigRoadColumns.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 p-5 text-center text-xs text-slate-400">
+                Registe ou carregue jogadas na Mesa ao Vivo para visualizar a Big Road e as 3 Estradas Derivadas.
               </div>
+            ) : (
+              <RoadScoreboard derivedRoads={derivedRoads} />
             )}
+          </section>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              {[
-                { label: 'Olho Grande (Big Eye · k=1)', marks: derivedRoads.bigEyeBoy },
-                { label: 'Estrada Pequena (Small · k=2)', marks: derivedRoads.smallRoad },
-                { label: 'Barata (Cockroach · k=3)', marks: derivedRoads.cockroachPig },
-              ].map((road) => (
+          {/* Distribuição Numérica 2-12 & Multiplicadores Empate (4x..88x) */}
+          <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-blue-400" />
+                <span>Distribuição de Somas (2–12) &amp; Multiplicadores de Empate</span>
+              </h2>
+              <span className="font-mono text-xs text-slate-400 tabular-nums">
+                {statistics.totalsDistribution.reduce((a, b) => a + b.count, 0)} jogadas com soma registada
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-11 gap-2 font-mono text-xs tabular-nums">
+              {statistics.totalsDistribution.map((row) => (
                 <div
-                  key={road.label}
-                  className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3 space-y-2"
+                  key={row.total}
+                  className="rounded-lg border border-slate-800 bg-[#0B0F17] p-2.5 flex flex-col justify-between gap-1.5"
                 >
-                  <div className="font-semibold text-slate-200">{road.label}</div>
-                  {road.marks.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">Aguardando mais colunas...</div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1 font-mono text-[10px]">
-                      {road.marks.slice(-16).map((m, idx) => (
-                        <span
-                          key={idx}
-                          className={`rounded px-1.5 py-0.5 font-bold ${
-                            m === 'ESTAVEL'
-                              ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                              : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
-                          }`}
-                        >
-                          {m === 'ESTAVEL' ? 'E' : 'C'}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-slate-100">{row.total}</span>
+                    <span className="text-[10px] font-bold text-amber-300">
+                      {row.tieMultiplier}×
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500"
+                      style={{ width: `${Math.min(100, row.observedPct * 3.5)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10px] text-slate-300">
+                    {row.count}× ({row.observedPct.toFixed(1)}%)
+                  </div>
+                  <div className="text-[9px] text-slate-500">
+                    Az:{row.winsP} Vm:{row.winsB} Am:{row.ties}
+                  </div>
                 </div>
               ))}
             </div>
-
-            {derivedRoads.mirrorInsight && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
-                <strong>Simetria em Espelho:</strong> {derivedRoads.mirrorInsight}
-              </div>
-            )}
           </section>
 
           {/* Surf e Corridas */}
@@ -2667,6 +3298,53 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </div>
               </div>
             </div>
+
+            {statistics.cutSensitivity.length > 0 && (
+              <div className="space-y-2 border-t border-slate-800/80 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Simulador de Corte Mínimo na Mesa Atual (Seletividade vs Acerto)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Toque num nível para aplicar como corte ativo
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums">
+                  {statistics.cutSensitivity.map((cs) => {
+                    const isCurrent = bankrollConfig.corteMinimoPct === cs.thresholdPct;
+                    return (
+                      <button
+                        key={cs.thresholdPct}
+                        type="button"
+                        onClick={() =>
+                          onChangeBankrollConfig({
+                            ...bankrollConfig,
+                            corteMinimoPct: cs.thresholdPct,
+                          })
+                        }
+                        className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                          isCurrent
+                            ? 'border-amber-400/60 bg-amber-500/10'
+                            : 'border-slate-800 bg-[#0B0F17] hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-100">
+                            Corte ≥ {cs.thresholdPct}% {cs.thresholdPct === 64 ? '(Padrão)' : ''}
+                          </span>
+                          <span className="text-emerald-400 font-bold">
+                            {cs.entries > 0 ? `${cs.hitRatePct.toFixed(1)}%` : '—'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-1">
+                          {cs.hits}/{cs.entries} certas · Seletividade {cs.selectivityPct.toFixed(1)}%
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {learning.topFailureCauses.length > 0 && (
               <div className="space-y-1.5">

@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { createEdgeBridgeRouter } from './src/server/edgeBridge';
 
 dotenv.config();
 
@@ -13,6 +14,10 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: '20mb' }));
+const edgeBridge = createEdgeBridgeRouter({
+  extensionDir: path.join(__dirname, 'edge-extension'),
+});
+app.use('/api', edgeBridge.router);
 
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({

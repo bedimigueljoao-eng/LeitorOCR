@@ -1,7 +1,7 @@
 import {
-  BacBoOutcome,
   BacBoRoundRecord,
   BigRoadColumn,
+  BigRoadGridCell,
   DerivedRoadMark,
   DerivedRoadsReport,
 } from './types';
@@ -284,3 +284,109 @@ export function analyzeDerivedRoads(rounds: BacBoRoundRecord[]): DerivedRoadsRep
     summary,
   };
 }
+
+/**
+ * Converte colunas lógicas da Big Road em coordenadas visuais 2D (6 linhas × N colunas),
+ * aplicando dobra em cauda de dragão (Dragon Tail) para a direita quando >6 linhas ou colisão.
+ */
+export function buildBigRoadGridCells(
+  columns: BigRoadColumn[],
+  maxRows = 6
+): { cells: BigRoadGridCell[]; totalCols: number } {
+  const occupied = new Set<string>();
+  const cells: BigRoadGridCell[] = [];
+  let maxColUsed = 0;
+
+  for (let colIdx = 0; colIdx < columns.length; colIdx++) {
+    const colDef = columns[colIdx];
+    let baseCol = colIdx;
+    while (occupied.has(`${baseCol},0`)) {
+      baseCol++;
+    }
+
+    let curCol = baseCol;
+    let curRow = 0;
+
+    for (let step = 0; step < colDef.length; step++) {
+      if (step > 0) {
+        const nextRow = curRow + 1;
+        if (nextRow < maxRows && !occupied.has(`${curCol},${nextRow}`)) {
+          curRow = nextRow;
+        } else {
+          curCol++;
+        }
+      }
+      occupied.add(`${curCol},${curRow}`);
+      if (curCol > maxColUsed) maxColUsed = curCol;
+
+      cells.push({
+        col: curCol,
+        row: curRow,
+        side: colDef.side,
+        tieCount: step === colDef.length - 1 ? colDef.tieCount : 0,
+        colIndex: colIdx,
+        stepInCol: step,
+      });
+    }
+  }
+
+  return { cells, totalCols: columns.length > 0 ? maxColUsed + 1 : 0 };
+}
+
+export interface DerivedRoadGridCell {
+  col: number;
+  row: number;
+  mark: DerivedRoadMark;
+}
+
+/**
+ * Organiza marcas de uma Estrada Derivada (ESTAVEL=Vermelho / CAOTICO=Azul) numa matriz de 6 linhas
+ * com dobra em dragão, idêntica às telas da Evolution Gaming.
+ */
+export function buildDerivedRoadGridCells(
+  marks: DerivedRoadMark[],
+  maxRows = 6
+): { cells: DerivedRoadGridCell[]; totalCols: number } {
+  if (marks.length === 0) return { cells: [], totalCols: 0 };
+
+  const runs: { mark: DerivedRoadMark; length: number }[] = [];
+  for (const m of marks) {
+    const last = runs[runs.length - 1];
+    if (!last || last.mark !== m) {
+      runs.push({ mark: m, length: 1 });
+    } else {
+      last.length++;
+    }
+  }
+
+  const occupied = new Set<string>();
+  const cells: DerivedRoadGridCell[] = [];
+  let maxColUsed = 0;
+
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    let baseCol = i;
+    while (occupied.has(`${baseCol},0`)) {
+      baseCol++;
+    }
+
+    let curCol = baseCol;
+    let curRow = 0;
+    for (let step = 0; step < run.length; step++) {
+      if (step > 0) {
+        const nextRow = curRow + 1;
+        if (nextRow < maxRows && !occupied.has(`${curCol},${nextRow}`)) {
+          curRow = nextRow;
+        } else {
+          curCol++;
+        }
+      }
+      occupied.add(`${curCol},${curRow}`);
+      if (curCol > maxColUsed) maxColUsed = curCol;
+      cells.push({ col: curCol, row: curRow, mark: run.mark });
+    }
+  }
+
+  return { cells, totalCols: maxColUsed + 1 };
+}
+

@@ -1,12 +1,14 @@
 import {
   BacBoBankrollConfig,
   BacBoBankrollPlan,
+  BacBoBankrollSnapshot,
   BacBoBetOption,
   BacBoOutcome,
   BacBoPersistentMemory,
   BacBoRoundRecord,
   StrategySignal,
 } from './types';
+import { didBetOptionHit } from './bacboHistory';
 
 const LS_KEY_ROUNDS = 'roletavision_bacbo_rounds_v1';
 const LS_KEY_META = 'roletavision_bacbo_meta_v1';
@@ -25,6 +27,7 @@ export const DEFAULT_BANKROLL_CONFIG: BacBoBankrollConfig = {
   stopGreenPct: 5,
   stopLossPct: 15,
   maxGale: 1,
+  galeStep: 0,
   operandoGordura: false,
   autoGordura: true,
 };
@@ -366,6 +369,15 @@ export function loadBankrollConfigSync(): BacBoBankrollConfig {
           ? parsed.stopLossPct
           : DEFAULT_BANKROLL_CONFIG.stopLossPct,
       maxGale: parsed.maxGale === 0 || parsed.maxGale === 1 || parsed.maxGale === 2 ? parsed.maxGale : 1,
+      galeStep:
+        parsed.galeStep === 0 || parsed.galeStep === 1 || parsed.galeStep === 2
+          ? Math.min(
+              parsed.galeStep,
+              parsed.maxGale === 0 || parsed.maxGale === 1 || parsed.maxGale === 2
+                ? parsed.maxGale
+                : 1
+            ) as 0 | 1 | 2
+          : 0,
       operandoGordura: Boolean(parsed.operandoGordura),
       autoGordura: parsed.autoGordura !== false,
     };
@@ -399,7 +411,11 @@ export function computeBankrollPlan(
   _betOption: BacBoBetOption = 'NONE'
 ): BacBoBankrollPlan {
   const fator = cfg.operandoGordura ? 0.5 : 1.0;
-  const stakeCor = Number(((cfg.bancaAtual * (cfg.stakePct / 100)) * fator).toFixed(2));
+  const activeGale = Math.min(cfg.galeStep ?? 0, cfg.maxGale) as 0 | 1 | 2;
+  const galeMultiplier = Math.pow(2, activeGale);
+  const stakeCor = Number(
+    (cfg.bancaAtual * (cfg.stakePct / 100) * fator * galeMultiplier).toFixed(2)
+  );
   const stakeEmpate = Number((stakeCor * (cfg.tieProtectionPct / 100)).toFixed(2));
   const totalRisco = Number((stakeCor + stakeEmpate).toFixed(2));
   const devolucaoCorEmpate = Number((stakeCor * 0.9).toFixed(2));
@@ -431,6 +447,8 @@ export function computeBankrollPlan(
     stakeCor,
     stakeEmpate,
     totalRisco,
+    galeStep: activeGale,
+    galeMultiplier,
     devolucaoCorEmpate,
     retornoEmpate4x,
     retornoEmpate88x,
@@ -479,6 +497,53 @@ export function computeRoundBankrollDelta(
     return Number(retornoLiquido.toFixed(2));
   }
   return Number((-(stakeCor + stakeEmp)).toFixed(2));
+}
+
+/**
+ * Atualiza banca, Modo Gordura e próximo passo de Gale (G0 -> G1 -> G2 -> reset) após uma jogada real,
+ * devolvendo o snapshot anterior para Desfazer (Undo) atómico e exato.
+ */
+export function advanceBankrollAfterRound(
+  cfg: BacBoBankrollConfig,
+  betOption: BacBoBetOption,
+  actualOutcome: BacBoOutcome,
+  winningTotal: number | null,
+  betPlaced: boolean
+): { nextConfig: BacBoBankrollConfig; snapshotBefore: BacBoBankrollSnapshot } {
+  const prevGale = Math.min(cfg.galeStep ?? 0, cfg.maxGale) as 0 | 1 | 2;
+  const snapshotBefore: BacBoBankrollSnapshot = {
+    bancaAtual: cfg.bancaAtual,
+    operandoGordura: cfg.operandoGordura,
+    galeStep: prevGale,
+    deltaApplied: 0,
+  };
+
+  if (!betPlaced || betOption === 'NONE') {
+    return { nextConfig: cfg, snapshotBefore };
+  }
+
+  const delta = computeRoundBankrollDelta(cfg, betOption, actualOutcome, winningTotal);
+  const nextBanca = Math.max(0, Number((cfg.bancaAtual + delta).toFixed(2)));
+  const plan = computeBankrollPlan(cfg, betOption);
+  const hitGreen = cfg.autoGordura && nextBanca >= plan.metaStopGreenValor;
+  const isHit = didBetOptionHit(betOption, actualOutcome);
+
+  let nextGale: 0 | 1 | 2 = 0;
+  if (!isHit && delta < 0 && cfg.maxGale > 0 && prevGale < cfg.maxGale) {
+    nextGale = (prevGale + 1) as 0 | 1 | 2;
+  }
+
+  snapshotBefore.deltaApplied = delta;
+
+  return {
+    snapshotBefore,
+    nextConfig: {
+      ...cfg,
+      bancaAtual: nextBanca,
+      operandoGordura: cfg.operandoGordura || hitGreen,
+      galeStep: nextGale,
+    },
+  };
 }
 
 export function createBackupPayload(

@@ -1,4 +1,5 @@
 import {
+  advanceBankrollAfterRound,
   clearPersistentMemory,
   computeRoundBankrollDelta,
   createBackupPayload,
@@ -12,7 +13,13 @@ import {
   saveRounds,
   updatePersistentMemoryWithRound,
 } from './bacboDatabase';
-import { analyzeBacBoEngine, analyzeDerivedRoads, buildBigRoad } from './index';
+import {
+  analyzeBacBoEngine,
+  analyzeDerivedRoads,
+  buildBigRoad,
+  buildBigRoadGridCells,
+  buildDerivedRoadGridCells,
+} from './index';
 import {
   buildPreSessionBacBoRounds,
   classifyBacBoPixelHsv,
@@ -21,7 +28,10 @@ import {
   recognizeBeadBallNumber,
   scanBacBoBeadPlateCanvasData,
 } from './bacboOcr';
-import { validateAndBuildBacBoRound } from './bacboResultProcessor';
+import {
+  correctBacBoRound,
+  validateAndBuildBacBoRound,
+} from './bacboResultProcessor';
 import { computeCalibratedProbabilities, runLearningEngine } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
@@ -972,6 +982,270 @@ export function runAllBacBoTests(): BacBoTestReport {
     });
   } catch (e) {
     cases.push({ name: 'Aprovação PODES APOSTAR (6/6 Critérios)', passed: false, details: String(e) });
+  }
+
+  // 26. Big Road Dragon Tail 2D & Matrizes das Estradas Derivadas
+  try {
+    const tailRounds = makeRoundsFromSeq([
+      'P', 'P', 'P', 'P', 'P', 'P', 'P', 'P', // 8x Azul -> deve dobrar em row=5 para col=1, col=2
+      'B', 'B',
+      'P', 'P', 'B', 'B', 'P', 'P',
+    ]);
+    const bigRoad = buildBigRoad(tailRounds);
+    const grid = buildBigRoadGridCells(bigRoad.columns, 6);
+    const derived = analyzeDerivedRoads(tailRounds);
+    const eyeGrid = buildDerivedRoadGridCells(derived.bigEyeBoy, 6);
+
+    const lastTailCell = grid.cells[7];
+    const uniqueCoords = new Set(grid.cells.map((c) => `${c.col},${c.row}`));
+    const ok =
+      grid.cells.length === 16 &&
+      uniqueCoords.size === 16 &&
+      lastTailCell.col === 2 &&
+      lastTailCell.row === 5 &&
+      eyeGrid.cells.length === derived.bigEyeBoy.length &&
+      eyeGrid.totalCols >= 1;
+    cases.push({
+      name: 'Big Road Dragon Tail 2D & Derivadas',
+      passed: ok,
+      details: ok
+        ? `8x Azul dobrou na linha 6 sem sobreposição (última célula col=${lastTailCell.col}, row=${lastTailCell.row}) e Olho Grande gerou ${eyeGrid.cells.length} marcas.`
+        : `Falha matriz 2D: cells=${grid.cells.length}, unique=${uniqueCoords.size}, last=${lastTailCell?.col},${lastTailCell?.row}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Big Road Dragon Tail 2D & Derivadas', passed: false, details: String(e) });
+  }
+
+  // 27. Progressão Gale (G0 -> G1), Reset no Acerto & Snapshot Undo da Banca
+  try {
+    const baseCfg = {
+      ...DEFAULT_BANKROLL_CONFIG,
+      bancaInicial: 1000,
+      bancaAtual: 1000,
+      stakePct: 5, // G0 = 50 Kz, G1 = 100 Kz
+      tieProtectionPct: 0,
+      maxGale: 1 as const,
+      galeStep: 0 as const,
+    };
+
+    const step1 = advanceBankrollAfterRound(baseCfg, 'P', 'B', 9, true); // errou -> G1 (-50), banca 950
+    const step2 = advanceBankrollAfterRound(step1.nextConfig, 'P', 'P', 8, true); // acertou no G1 (+95 = 5% de 950 * 2x) -> G0, banca 1045
+
+    const ok =
+      step1.snapshotBefore.bancaAtual === 1000 &&
+      step1.snapshotBefore.galeStep === 0 &&
+      step1.nextConfig.bancaAtual === 950 &&
+      step1.nextConfig.galeStep === 1 &&
+      step2.snapshotBefore.bancaAtual === 950 &&
+      step2.snapshotBefore.galeStep === 1 &&
+      step2.nextConfig.bancaAtual === 1045 &&
+      step2.nextConfig.galeStep === 0;
+    cases.push({
+      name: 'Gale G0→G1, Reset & Undo Banca',
+      passed: ok,
+      details: ok
+        ? `Erro em G0 avançou para G1 (950 Kz) e acerto em G1 recuperou para 1045 Kz (G0), preservando snapshot para Desfazer.`
+        : `Falha Gale: s1=${step1.nextConfig.bancaAtual}/G${step1.nextConfig.galeStep}, s2=${step2.nextConfig.bancaAtual}/G${step2.nextConfig.galeStep}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Gale G0→G1, Reset & Undo Banca', passed: false, details: String(e) });
+  }
+
+  // 28. Distribuição 2–12, ByPattern Atualizado & Simulador de Corte 58/64/70
+  try {
+    const mixRounds = makeRoundsFromSeq(
+      ['B', 'P', 'P', 'P', 'B', 'P', 'P', 'P', 'T', 'T', 'B', 'P', 'P', 'P', 'B', 'P'],
+      [8, 9, 10, 11, 7, 9, 8, 12, 2, 7, 10, 9, 8, 11, 6, 10]
+    );
+    const eng = analyzeBacBoEngine(mixRounds, null, { corteMinimoPct: 64 });
+    const dist2 = eng.statistics.totalsDistribution.find((d) => d.total === 2);
+    const dist7 = eng.statistics.totalsDistribution.find((d) => d.total === 7);
+    const hasDerivedPattern = eng.statistics.byPattern.some((p) => p.label === 'Estradas Derivadas');
+    const hasNumSeqPattern = eng.statistics.byPattern.some((p) => p.label === 'Sequências 2–12');
+    const cuts = eng.statistics.cutSensitivity.map((c) => c.thresholdPct);
+
+    const ok =
+      eng.statistics.totalsDistribution.length === 11 &&
+      dist2?.tieMultiplier === 88 &&
+      dist2?.count === 1 &&
+      dist7?.tieMultiplier === 4 &&
+      dist7?.count === 2 &&
+      hasDerivedPattern &&
+      hasNumSeqPattern &&
+      cuts.join(',') === '58,64,70';
+    cases.push({
+      name: 'Distribuição 2–12, ByPattern & Corte 58/64/70',
+      passed: ok,
+      details: ok
+        ? `Distribuição 2–12 completa (88x em 2, 4x em 7), categorias Estradas Derivadas/Sequências 2–12 ativas e simulador [${cuts.join('% / ')}%].`
+        : `Falha estatísticas: len=${eng.statistics.totalsDistribution.length}, d2=${dist2?.count}, derived=${hasDerivedPattern}, cuts=${cuts.join(',')}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Distribuição 2–12, ByPattern & Corte 58/64/70',
+      passed: false,
+      details: String(e),
+    });
+  }
+
+  // 29. Resultados Consecutivos Iguais, Empates, Duplicação & Correção Rastreável
+  try {
+    const t0 = new Date(Date.now() - 10_000).toISOString();
+    const r1 = validateAndBuildBacBoRound({
+      playerTotal: 8,
+      bankerTotal: 5,
+      source: 'ocr',
+      externalSource: 'edge-extension',
+      readingStatus: 'confirmed',
+      timestamp: t0,
+    }, []);
+
+    // Duplicado imediato (<1.2s) deve ser rejeitado
+    const dup = validateAndBuildBacBoRound({
+      playerTotal: 8,
+      bankerTotal: 5,
+      source: 'ocr',
+      externalSource: 'edge-extension',
+      timestamp: new Date(Date.parse(t0) + 400).toISOString(),
+    }, r1.record ? [r1.record] : []);
+
+    // Novo round legítimo com placar idêntico (8x5) após intervalo deve ser aceite
+    const r2 = validateAndBuildBacBoRound({
+      playerTotal: 8,
+      bankerTotal: 5,
+      source: 'ocr',
+      externalSource: 'edge-extension',
+      readingStatus: 'confirmed',
+      timestamp: new Date(Date.parse(t0) + 4000).toISOString(),
+    }, r1.record ? [r1.record] : []);
+
+    // Empate explícito 7x7 -> T
+    const r3 = validateAndBuildBacBoRound({
+      playerTotal: 7,
+      bankerTotal: 7,
+      source: 'ocr',
+      externalSource: 'edge-extension',
+      timestamp: new Date(Date.parse(t0) + 9000).toISOString(),
+    }, r1.record && r2.record ? [r1.record, r2.record] : []);
+
+    // Correção rastreável da última rodada (8x5 -> 7x9 Banca) preservando originalReading
+    const corrected = r2.record
+      ? correctBacBoRound(r2.record, {
+          playerTotal: 7,
+          bankerTotal: 9,
+          note: 'Correção manual de leitura',
+        })
+      : { valid: false };
+
+    const ok =
+      Boolean(r1.valid && r1.record?.outcome === 'P') &&
+      !dup.valid &&
+      Boolean(r2.valid && r2.record?.outcome === 'P' && r2.record?.roundNumber === 2) &&
+      Boolean(r3.valid && r3.record?.outcome === 'T' && r3.record?.winningTotal === 7) &&
+      Boolean(
+        corrected.valid &&
+          corrected.record?.outcome === 'B' &&
+          corrected.record?.readingStatus === 'corrected' &&
+          corrected.record?.originalReading?.outcome === 'P' &&
+          corrected.record?.originalReading?.playerTotal === 8 &&
+          corrected.record?.originalReading?.bankerTotal === 5
+      );
+
+    cases.push({
+      name: 'Resultados Consecutivos Iguais, Empates & Correção Rastreável',
+      passed: ok,
+      details: ok
+        ? 'Duplicação <1.2s bloqueada, 8×5 consecutivo legítimo aceite, empate 7×7=T validado e correção preservou originalReading (P 8×5).'
+        : `Falha rastreabilidade: r1=${r1.valid}, dup=${dup.valid}, r2=${r2.valid}, r3=${r3.record?.outcome}, corr=${corrected.record?.outcome}/${corrected.record?.originalReading?.outcome}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Resultados Consecutivos Iguais, Empates & Correção Rastreável',
+      passed: false,
+      details: String(e),
+    });
+  }
+
+  // 30. Contabilização Real Pós-Previsão (Sem Inflar Histórico Importado)
+  try {
+    const importedBase = makeRoundsFromSeq(['P', 'B', 'P', 'B', 'P', 'P', 'B', 'P']).map((r) => ({
+      ...r,
+      source: 'import' as const,
+      predictionBefore: null,
+      betPlaced: false,
+    }));
+    const roundsWithLive: BacBoRoundRecord[] = [...importedBase];
+
+    const snapHit = analyzeBacBoEngine(roundsWithLive).currentSnapshot;
+    const hitOutcome: BacBoOutcome =
+      snapHit.suggestion === 'P' || snapHit.suggestion === 'B' ? snapHit.suggestion : 'P';
+    const liveHit = validateAndBuildBacBoRound(
+      {
+        outcome: hitOutcome,
+        playerTotal: hitOutcome === 'P' ? 9 : 6,
+        bankerTotal: hitOutcome === 'B' ? 9 : 6,
+        source: 'ocr',
+        externalSource: 'edge-extension',
+        betPlaced: true,
+        timestamp: new Date(Date.now() + 2000).toISOString(),
+      },
+      roundsWithLive,
+      {
+        ...snapHit,
+        entryDecision: 'PODES_APOSTAR',
+        suggestion: hitOutcome,
+        recommendedBet: hitOutcome,
+        confidencePct: 72,
+      }
+    );
+    if (liveHit.record) roundsWithLive.push(liveHit.record);
+
+    const missOutcome: BacBoOutcome = hitOutcome === 'P' ? 'B' : 'P';
+    const liveMiss = validateAndBuildBacBoRound(
+      {
+        outcome: missOutcome,
+        playerTotal: missOutcome === 'P' ? 10 : 5,
+        bankerTotal: missOutcome === 'B' ? 10 : 5,
+        source: 'ocr',
+        externalSource: 'edge-extension',
+        betPlaced: true,
+        timestamp: new Date(Date.now() + 5000).toISOString(),
+      },
+      roundsWithLive,
+      {
+        ...snapHit,
+        entryDecision: 'PODES_APOSTAR',
+        suggestion: hitOutcome,
+        recommendedBet: hitOutcome,
+        confidencePct: 70,
+      }
+    );
+    if (liveMiss.record) roundsWithLive.push(liveMiss.record);
+
+    const stats = analyzeBacBoEngine(roundsWithLive).statistics;
+    const ok =
+      roundsWithLive.length === 10 &&
+      stats.importedCount === 8 &&
+      stats.liveCount === 2 &&
+      stats.livePredictions.suggestions === 2 &&
+      stats.livePredictions.hits === 1 &&
+      stats.livePredictions.misses === 1 &&
+      stats.livePredictions.hitRatePct === 50 &&
+      stats.last5Evaluations.length === 2;
+
+    cases.push({
+      name: 'Contagem Real Pós-Previsão (Extensão vs Histórico)',
+      passed: ok,
+      details: ok
+        ? `8 rodadas importadas isoladas do placar ao vivo: 2 previsões reais -> 1 acerto, 1 erro (50.0% real).`
+        : `Falha contagem: total=${roundsWithLive.length}, imp=${stats.importedCount}, live=${stats.liveCount}, pred=${stats.livePredictions.suggestions}, hits=${stats.livePredictions.hits}, misses=${stats.livePredictions.misses}, rate=${stats.livePredictions.hitRatePct}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Contagem Real Pós-Previsão (Extensão vs Histórico)',
+      passed: false,
+      details: String(e),
+    });
   }
 
   const passed = cases.filter((c) => c.passed).length;

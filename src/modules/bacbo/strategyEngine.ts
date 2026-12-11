@@ -1260,6 +1260,8 @@ export interface ConsensusEvaluation {
   agreeingCount: number;
   agreeingNames: string[];
   statusLabel: StrategyEngineReport['statusLabel'];
+  rawConvergencePct?: number;
+  candidateBet?: BacBoBetOption;
 }
 
 function buildNumberColorSequenceInsight(
@@ -1755,6 +1757,31 @@ export function evaluateCurrentConsensus(
 
   const allGatesPassed = entryGateChecks.every((g) => g.passed) && candidateSide !== 'NONE';
 
+  // Determina a aposta candidata (antes do bloqueio de corte) para simulação de sensibilidade 58%/64%/70%
+  const hasOppositeColorNumberAlertPre = candidateWinners.some(
+    (w) => w.strategyId === 'opposite_color_equal_numbers'
+  );
+  let candidateBetForSim: BacBoBetOption = 'NONE';
+  if (candidateSide === 'T') {
+    candidateBetForSim = 'T';
+  } else if (candidateSide === 'P' || candidateSide === 'B') {
+    const pSideSim = candidateSide === 'P' ? baseP : baseB;
+    const dualCandSim: 'PT' | 'BT' = candidateSide === 'P' ? 'PT' : 'BT';
+    const singleBranchSim = scenarios.find((b) => b.action === candidateSide);
+    const dualBranchSim = scenarios.find((b) => b.action === dualCandSim);
+    const chessPrefersDualSim = Boolean(
+      dualBranchSim && singleBranchSim && dualBranchSim.lookaheadScore >= singleBranchSim.lookaheadScore
+    );
+    const shouldHedgeSim =
+      tieInfo.pressure >= 0.24 ||
+      tieInfo.roundsSinceLastTie >= 8 ||
+      tieInfo.tiesLast10 >= 1 ||
+      votes.T.length > 0 ||
+      hasOppositeColorNumberAlertPre ||
+      (chessPrefersDualSim && pSideSim < 51.5);
+    candidateBetForSim = shouldHedgeSim ? dualCandSim : candidateSide;
+  }
+
   if (!allGatesPassed) {
     const failedGates = entryGateChecks.filter((g) => !g.passed);
     let statusLabel: StrategyEngineReport['statusLabel'] = 'NÃO APOSTAR (AGUARDAR)';
@@ -1813,6 +1840,8 @@ export function evaluateCurrentConsensus(
       agreeingCount: 0,
       agreeingNames: [],
       statusLabel,
+      rawConvergencePct: roundedConf,
+      candidateBet: candidateBetForSim,
     };
   }
 
@@ -1859,6 +1888,8 @@ export function evaluateCurrentConsensus(
       agreeingCount: candidateWinners.length,
       agreeingNames: candidateWinners.map((w) => w.strategyName),
       statusLabel: 'PODES APOSTAR',
+      rawConvergencePct: roundedConf,
+      candidateBet: 'T',
     };
   }
 
@@ -1939,6 +1970,8 @@ export function evaluateCurrentConsensus(
     agreeingCount: candidateWinners.length,
     agreeingNames: candidateWinners.map((w) => w.strategyName),
     statusLabel: 'PODES APOSTAR',
+    rawConvergencePct: roundedConf,
+    candidateBet: recommendedBet,
   };
 }
 

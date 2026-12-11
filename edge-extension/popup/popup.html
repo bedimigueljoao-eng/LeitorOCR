@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pt">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RoletaVision Edge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="head">
+        <strong>RoletaVision · Edge</strong>
+        <span id="statusBadge" class="status">Verificando...</span>
+      </div>
+
+      <div class="field">
+        <label for="appUrl">URL da Aplicação RoletaVision</label>
+        <input id="appUrl" type="url" placeholder="http://localhost:3000" />
+      </div>
+
+      <div class="field">
+        <label for="bridgeToken">Código / Token de Ligação</label>
+        <input id="bridgeToken" type="text" placeholder="Cole o código exibido na app" />
+      </div>
+
+      <div class="btn-row">
+        <button id="btnSave" class="btn primary" type="button">Guardar Ligação</button>
+        <button id="btnInject" class="btn" type="button">Ativar na Aba</button>
+      </div>
+
+      <div class="btn-row">
+        <button id="btnToggleReaders" class="btn" type="button">Leitores ON/OFF</button>
+        <button id="btnResetRects" class="btn" type="button">Reposicionar 3 Leitores</button>
+      </div>
+
+      <div class="btn-row">
+        <button id="btnToggleMode" class="btn" type="button">Modo: Auto</button>
+        <button id="btnScanNow" class="btn emerald" type="button">Ler Agora</button>
+      </div>
+
+      <div class="audit-box">
+        <div class="audit-head">
+          <span>Filtro da Extensão · Adesão &amp; Conferência</span>
+          <span id="auditAdherence" class="audit-pct">Adesão: 100%</span>
+        </div>
+        <div id="auditSummary" class="audit-sub">0 leituras · 0 certos · 0 errados</div>
+        <div class="audit-row">
+          <select id="popupFilterSelect" class="audit-select">
+            <option value="all">Todas as Leituras</option>
+            <option value="predictions">Apenas Previsões</option>
+            <option value="hits">Acertos (CERTO)</option>
+            <option value="misses">Erros (ERRADO)</option>
+            <option value="adherence_issues">Duvidosas / Corrigidas</option>
+            <option value="manual">Manual</option>
+          </select>
+          <button id="btnOpenReceipts" class="btn primary" type="button">
+            Conferir &amp; Imprimir
+          </button>
+        </div>
+      </div>
+
+      <p id="msg" class="msg"></p>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

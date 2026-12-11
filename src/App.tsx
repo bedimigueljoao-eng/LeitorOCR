@@ -12,6 +12,7 @@ import {
 import { BacBoDashboard, BacBoMainTab } from './components/BacBoDashboard';
 import { AndroidBuilderTab } from './components/AndroidBuilderTab';
 import {
+  advanceBankrollAfterRound,
   analyzeBacBoEngine,
   BacBoBankrollConfig,
   BacBoBetOption,
@@ -21,8 +22,9 @@ import {
   buildPreSessionBacBoRounds,
   clearAllRounds,
   clearPersistentMemory,
-  computeBankrollPlan,
-  computeRoundBankrollDelta,
+  correctBacBoRound,
+  EdgeAppSyncSnapshot,
+  EdgeBridgeIngestEvent,
   formatBetOptionLabel,
   formatBetOptionShort,
   formatOutcomeShort,
@@ -145,13 +147,24 @@ export default function App() {
   const [splitUploadStatus, setSplitUploadStatus] = useState<string | null>(null);
   const splitFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Refs sempre atualizados para listeners nativos do Android
+  // Integração com Extensão Microsoft Edge (Kwanzabet)
+  const [showEdgePanel, setShowEdgePanel] = useState(false);
+  const [edgeBridgeToken, setEdgeBridgeToken] = useState<string | null>(null);
+  const [edgeExtensionInstalled, setEdgeExtensionInstalled] = useState(false);
+  const [edgeExtensionActive, setEdgeExtensionActive] = useState(false);
+  const [edgeAutoIntake, setEdgeAutoIntake] = useState(true);
+  const [edgeLastEventSummary, setEdgeLastEventSummary] = useState<string | null>(null);
+  const [edgePairMessage, setEdgePairMessage] = useState<string | null>(null);
+
+  // Refs sempre atualizados para listeners nativos do Android e Extensão Edge
   const roundsRef = useRef(rounds);
   roundsRef.current = rounds;
   const persistentMemoryRef = useRef(persistentMemory);
   persistentMemoryRef.current = persistentMemory;
   const bankrollRef = useRef(bankrollConfig);
   bankrollRef.current = bankrollConfig;
+  const edgeAutoIntakeRef = useRef(edgeAutoIntake);
+  edgeAutoIntakeRef.current = edgeAutoIntake;
 
   // Hidrata do IndexedDB caso tenha mais rodadas guardadas offline
   useEffect(() => {
@@ -243,7 +256,27 @@ export default function App() {
         }));
         if (result.newRecords.length > 0) {
           const prevList = roundsRef.current;
-          setRounds((prev) => [...prev, ...result.newRecords]);
+          const nowCfg = bankrollRef.current;
+          let runningCfg = nowCfg;
+          const updatedRecords = result.newRecords.map((rec) => {
+            if (rec.betPlaced) {
+              const betOpt =
+                rec.predictionBefore?.recommendedBet ??
+                analysisRef.current.strategies.recommendedBet;
+              const { nextConfig, snapshotBefore } = advanceBankrollAfterRound(
+                runningCfg,
+                betOpt,
+                rec.outcome,
+                rec.winningTotal,
+                true
+              );
+              runningCfg = nextConfig;
+              return { ...rec, bankrollSnapshotBefore: snapshotBefore };
+            }
+            return rec;
+          });
+
+          setRounds((prev) => [...prev, ...updatedRecords]);
           setLastLiveResultAt(now);
           setCycleNowMs(now);
 
@@ -252,29 +285,14 @@ export default function App() {
           const activeSigs = analysisRef.current.strategies.strategies.map(
             (s) => s.currentSignal
           );
-          for (const rec of result.newRecords) {
+          for (const rec of updatedRecords) {
             mem = updatePersistentMemoryWithRound(mem, rec, prevR, activeSigs);
             prevR = rec;
           }
           setPersistentMemory(mem);
 
-          const firstRec = result.newRecords[0];
-          const cfg = bankrollRef.current;
-          const delta = computeRoundBankrollDelta(
-            cfg,
-            analysisRef.current.strategies.recommendedBet,
-            firstRec.outcome,
-            firstRec.winningTotal
-          );
-          if (delta !== 0) {
-            const nextBanca = Math.max(0, Number((cfg.bancaAtual + delta).toFixed(2)));
-            const plan = computeBankrollPlan(cfg);
-            const hitGreen = cfg.autoGordura && nextBanca >= plan.metaStopGreenValor;
-            setBankrollConfig((prevCfg) => ({
-              ...prevCfg,
-              bancaAtual: nextBanca,
-              operandoGordura: prevCfg.operandoGordura || hitGreen,
-            }));
+          if (runningCfg !== nowCfg) {
+            setBankrollConfig(runningCfg);
           }
         }
       });
@@ -322,57 +340,124 @@ export default function App() {
     bankerDice?: [number, number] | null;
     source: 'ocr' | 'manual' | 'import';
     betPlaced?: boolean;
+    externalSource?: 'edge-extension' | 'manual-panel' | 'android-ocr' | 'web';
+    readingStatus?: 'confirmed' | 'dubious' | 'corrected';
   }): { valid: boolean; reason?: string } => {
+    const currentRounds = roundsRef.current;
+    const currentAnalysis = analysisRef.current;
+    const currentBankroll = bankrollRef.current;
+
     const res = validateAndBuildBacBoRound(
       input,
-      rounds,
-      input.source === 'import' ? null : analysis.currentSnapshot
+      currentRounds,
+      input.source === 'import' ? null : currentAnalysis.currentSnapshot
     );
     if (!res.valid || !res.record) {
       return { valid: false, reason: res.reason ?? 'Resultado inválido.' };
     }
-    const prevRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
-    const nextRounds = [...rounds, res.record];
-    setRounds(nextRounds);
-
-    const activeSignals = analysis.strategies.strategies.map((s) => s.currentSignal);
-    setPersistentMemory((prevMem) =>
-      updatePersistentMemoryWithRound(
-        prevMem,
-        res.record!,
-        prevRound,
-        input.source === 'import' ? undefined : activeSignals
-      )
-    );
+    const prevRound = currentRounds.length > 0 ? currentRounds[currentRounds.length - 1] : null;
+    let finalRecord = res.record;
 
     if (input.source !== 'import') {
       const now = Date.now();
       setLastLiveResultAt(now);
       setCycleNowMs(now);
 
+      const { nextConfig, snapshotBefore } = advanceBankrollAfterRound(
+        currentBankroll,
+        currentAnalysis.strategies.recommendedBet,
+        res.record.outcome,
+        res.record.winningTotal,
+        Boolean(res.record.betPlaced)
+      );
       if (res.record.betPlaced) {
-        const delta = computeRoundBankrollDelta(
-          bankrollConfig,
-          analysis.strategies.recommendedBet,
-          res.record.outcome,
-          res.record.winningTotal
-        );
-        if (delta !== 0) {
-          const nextBanca = Math.max(0, Number((bankrollConfig.bancaAtual + delta).toFixed(2)));
-          const plan = computeBankrollPlan(bankrollConfig);
-          const hitGreen = bankrollConfig.autoGordura && nextBanca >= plan.metaStopGreenValor;
-          setBankrollConfig((prevCfg) => ({
-            ...prevCfg,
-            bancaAtual: nextBanca,
-            operandoGordura: prevCfg.operandoGordura || hitGreen,
-          }));
-        }
+        finalRecord = {
+          ...res.record,
+          bankrollSnapshotBefore: snapshotBefore,
+        };
+        bankrollRef.current = nextConfig;
+        setBankrollConfig(nextConfig);
       }
     }
+
+    const nextRounds = [...currentRounds, finalRecord];
+    roundsRef.current = nextRounds;
+    setRounds(nextRounds);
+
+    const activeSignals = currentAnalysis.strategies.strategies.map((s) => s.currentSignal);
+    setPersistentMemory((prevMem) => {
+      const updated = updatePersistentMemoryWithRound(
+        prevMem,
+        finalRecord,
+        prevRound,
+        input.source === 'import' ? undefined : activeSignals
+      );
+      persistentMemoryRef.current = updated;
+      return updated;
+    });
+    return { valid: true };
+  };
+
+  const handleCorrectLastRound = (correction: {
+    outcome?: BacBoOutcome | null;
+    playerTotal?: number | null;
+    bankerTotal?: number | null;
+    winningTotal?: number | null;
+    note?: string | null;
+  }): { valid: boolean; reason?: string } => {
+    const currentRounds = roundsRef.current;
+    if (currentRounds.length === 0) {
+      return { valid: false, reason: 'Nenhuma jogada para corrigir.' };
+    }
+    const last = currentRounds[currentRounds.length - 1];
+    const corrRes = correctBacBoRound(last, correction);
+    if (!corrRes.valid || !corrRes.record) {
+      return { valid: false, reason: corrRes.reason ?? 'Correção inválida.' };
+    }
+    let updatedRecord = corrRes.record;
+
+    // Recalcula banca e passo Gale a partir do snapshot original se houve aposta nessa jogada
+    if (last.bankrollSnapshotBefore && updatedRecord.betPlaced) {
+      const snap = last.bankrollSnapshotBefore;
+      const baseCfg: BacBoBankrollConfig = {
+        ...bankrollRef.current,
+        bancaAtual: snap.bancaAtual,
+        operandoGordura: snap.operandoGordura,
+        galeStep: snap.galeStep,
+      };
+      const betOpt =
+        updatedRecord.predictionBefore?.recommendedBet ??
+        analysisRef.current.strategies.recommendedBet;
+      const { nextConfig, snapshotBefore } = advanceBankrollAfterRound(
+        baseCfg,
+        betOpt,
+        updatedRecord.outcome,
+        updatedRecord.winningTotal,
+        true
+      );
+      updatedRecord = { ...updatedRecord, bankrollSnapshotBefore: snapshotBefore };
+      bankrollRef.current = nextConfig;
+      setBankrollConfig(nextConfig);
+    }
+
+    const nextRounds = [...currentRounds.slice(0, -1), updatedRecord];
+    roundsRef.current = nextRounds;
+    setRounds(nextRounds);
     return { valid: true };
   };
 
   const handleUndoLast = () => {
+    const lastRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
+    if (!lastRound) return;
+    if (lastRound.bankrollSnapshotBefore) {
+      const snap = lastRound.bankrollSnapshotBefore;
+      setBankrollConfig((prevCfg) => ({
+        ...prevCfg,
+        bancaAtual: snap.bancaAtual,
+        operandoGordura: snap.operandoGordura,
+        galeStep: snap.galeStep,
+      }));
+    }
     setRounds((prev) => {
       if (prev.length === 0) return prev;
       const next = prev.slice(0, -1);
@@ -409,6 +494,7 @@ export default function App() {
       ...prevCfg,
       bancaInicial: prevCfg.bancaAtual,
       operandoGordura: false,
+      galeStep: 0,
     }));
     setPersistentMemory((prevMem) => incrementPersistentSessionCount(prevMem));
   };
@@ -418,6 +504,10 @@ export default function App() {
     setRounds([]);
     setBaseCount(0);
     setLastLiveResultAt(null);
+    setBankrollConfig((prevCfg) => ({
+      ...prevCfg,
+      galeStep: 0,
+    }));
   };
 
   const handleClearPersistentMemory = () => {
@@ -430,6 +520,266 @@ export default function App() {
     setBaseCount(built.length);
     setPersistentMemory((prevMem) => learnBatchIntoPersistentMemory(prevMem, built));
     setShowPreloadPanel(false);
+  };
+
+  // ============================================================================
+  // PONTE EM TEMPO REAL COM A EXTENSÃO MICROSOFT EDGE (KWANZABET)
+  // ============================================================================
+  const edgeHandlersRef = useRef({
+    addRound: handleAddRound,
+    importRounds: handleImportRounds,
+    correctLast: handleCorrectLastRound,
+  });
+  edgeHandlersRef.current = {
+    addRound: handleAddRound,
+    importRounds: handleImportRounds,
+    correctLast: handleCorrectLastRound,
+  };
+
+  useEffect(() => {
+    const onPresent = () => setEdgeExtensionInstalled(true);
+    const onPaired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean }>).detail;
+      if (detail?.ok) {
+        setEdgeExtensionInstalled(true);
+        setEdgePairMessage('Extensão Microsoft Edge pareada com sucesso nesta aba.');
+      }
+    };
+    window.addEventListener('roletavision:extension-present', onPresent);
+    window.addEventListener('roletavision:extension-paired', onPaired);
+    window.dispatchEvent(new CustomEvent('roletavision:ping-extension'));
+    return () => {
+      window.removeEventListener('roletavision:extension-present', onPresent);
+      window.removeEventListener('roletavision:extension-paired', onPaired);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isAndroidApk) return;
+    let active = true;
+    fetch('/api/edge-bridge/token')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { bridgeToken?: string } | null) => {
+        if (active && data?.bridgeToken) {
+          setEdgeBridgeToken(data.bridgeToken);
+        }
+      })
+      .catch(() => {
+        // Servidor local indisponível ou modo estático offline
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAndroidApk]);
+
+  // Publica o estado autoritativo da aplicação (previsão + tempo + acertos/erros + últimas 4)
+  useEffect(() => {
+    if (isAndroidApk || !edgeBridgeToken) return;
+    const { strategies, statistics } = analysis;
+    const lastRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
+    const last4 = statistics.last5Evaluations.slice(-4).map((ev) => ({
+      roundNumber: ev.roundNumber,
+      predictedLabel: ev.predictedLabel,
+      actualLabel: ev.actualLabel,
+      hit: ev.hit,
+      tieCovered: ev.tieCovered,
+    }));
+
+    const snapshot: EdgeAppSyncSnapshot = {
+      updatedAt: new Date().toISOString(),
+      appActive: true,
+      roundsCount: rounds.length,
+      lastRound: lastRound
+        ? {
+            roundNumber: lastRound.roundNumber,
+            outcome: lastRound.outcome,
+            playerTotal: lastRound.playerTotal,
+            bankerTotal: lastRound.bankerTotal,
+            winningTotal: lastRound.winningTotal,
+            readingStatus: lastRound.readingStatus,
+            timestamp: lastRound.timestamp,
+          }
+        : null,
+      lastReadingStatus:
+        lastRound?.readingStatus === 'corrected'
+          ? 'Corrigida'
+          : lastRound?.readingStatus === 'dubious'
+          ? 'Duvidosa'
+          : 'Confirmada',
+      prediction: {
+        entryDecision: strategies.entryDecision,
+        recommendedBet: strategies.recommendedBet,
+        recommendedLabel: strategies.recommendedLabel,
+        statusLabel: strategies.statusLabel,
+        realisticProbPct: strategies.realisticProbPct,
+        uncertaintyPct: strategies.uncertaintyPct,
+        confidencePct: strategies.confidencePct,
+        blockedReason: strategies.blockedReason,
+        stakeSplitLabel: strategies.stakeSplitLabel,
+        analysisDurationMs: analysis.analysisDurationMs,
+      },
+      stats: {
+        totalEvaluated: statistics.livePredictions.suggestions,
+        placedCount: statistics.placedBets.suggestions,
+        hits: statistics.livePredictions.hits,
+        misses: statistics.livePredictions.misses,
+        hitRatePct: statistics.livePredictions.hitRatePct,
+        last4Evaluations: last4,
+      },
+    };
+
+    void fetch('/api/edge-bridge/app-state', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Bridge-Token': edgeBridgeToken,
+      },
+      body: JSON.stringify(snapshot),
+    }).catch(() => {});
+  }, [isAndroidApk, edgeBridgeToken, rounds, analysis]);
+
+  // Recebe eventos validados da Extensão Edge via SSE + poll de segurança
+  useEffect(() => {
+    if (isAndroidApk || !edgeBridgeToken) return;
+    let active = true;
+    const processedIds = new Set<string>();
+
+    const consumeEvents = async (events: EdgeBridgeIngestEvent[]) => {
+      const ackIds: string[] = [];
+      for (const ev of events) {
+        if (!ev || !ev.clientEventId || processedIds.has(ev.clientEventId)) continue;
+        processedIds.add(ev.clientEventId);
+        ackIds.push(ev.clientEventId);
+
+        if (ev.type === 'history_batch' && Array.isArray(ev.items) && ev.items.length > 0) {
+          const built = buildPreSessionBacBoRounds(ev.items, roundsRef.current, 'replace');
+          edgeHandlersRef.current.importRounds(built, { replace: true });
+          setEdgeLastEventSummary(
+            `Histórico L1 sincronizado (${built.length} jogadas${
+              ev.sequenceHints?.summary ? ` · ${ev.sequenceHints.summary}` : ''
+            })`
+          );
+        } else if (ev.type === 'correct_last') {
+          const res = edgeHandlersRef.current.correctLast({
+            outcome: ev.outcome,
+            playerTotal: ev.playerTotal,
+            bankerTotal: ev.bankerTotal,
+            winningTotal: ev.winningTotal,
+            note: ev.correctionNote,
+          });
+          setEdgeLastEventSummary(
+            res.valid
+              ? `Última jogada corrigida via Edge (${ev.playerTotal ?? '—'}×${ev.bankerTotal ?? '—'})`
+              : res.reason ?? 'Falha ao corrigir jogada'
+          );
+        } else if (ev.type === 'live_round' || ev.type === 'manual_round') {
+          if (ev.type === 'live_round' && !edgeAutoIntakeRef.current) {
+            setEdgeLastEventSummary('Leitura automática recebida mas pausada (Modo Manual ativo na app)');
+            continue;
+          }
+          const res = edgeHandlersRef.current.addRound({
+            outcome: ev.outcome,
+            playerTotal: ev.playerTotal,
+            bankerTotal: ev.bankerTotal,
+            winningTotal: ev.winningTotal,
+            source: ev.type === 'manual_round' ? 'manual' : 'ocr',
+            betPlaced: ev.betPlaced ?? true,
+            externalSource: 'edge-extension',
+            readingStatus: ev.dubious ? 'dubious' : 'confirmed',
+          });
+          if (res.valid) {
+            setEdgeLastEventSummary(
+              `Rodada recebida: Jogador ${ev.playerTotal ?? '—'} × Banca ${ev.bankerTotal ?? '—'} (${formatOutcomeShort(
+                ev.outcome ?? 'P'
+              )})`
+            );
+          }
+        }
+      }
+
+      if (ackIds.length > 0) {
+        void fetch('/api/edge-bridge/ack', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Bridge-Token': edgeBridgeToken,
+          },
+          body: JSON.stringify({ ids: ackIds }),
+        }).catch(() => {});
+      }
+    };
+
+    const pullPendingAndState = async () => {
+      if (!active) return;
+      try {
+        const [pendResp, stateResp] = await Promise.all([
+          fetch('/api/edge-bridge/pending', {
+            headers: { 'X-Bridge-Token': edgeBridgeToken },
+          }),
+          fetch('/api/edge-bridge/state', {
+            headers: { 'X-Bridge-Token': edgeBridgeToken },
+          }),
+        ]);
+        if (pendResp.ok) {
+          const pData = (await pendResp.json()) as { events?: EdgeBridgeIngestEvent[] };
+          if (Array.isArray(pData.events) && pData.events.length > 0) {
+            await consumeEvents(pData.events);
+          }
+        }
+        if (stateResp.ok) {
+          const sData = (await stateResp.json()) as { extensionActive?: boolean };
+          if (active) setEdgeExtensionActive(Boolean(sData.extensionActive));
+        }
+      } catch {
+        // ignore network hiccup
+      }
+    };
+
+    void pullPendingAndState();
+
+    const es = new EventSource(
+      `/api/edge-bridge/stream?token=${encodeURIComponent(edgeBridgeToken)}`
+    );
+    es.onmessage = (msg) => {
+      if (!active) return;
+      try {
+        const parsed = JSON.parse(msg.data) as {
+          type?: string;
+          event?: EdgeBridgeIngestEvent;
+        };
+        if (parsed.type === 'ingest' && parsed.event) {
+          void consumeEvents([parsed.event]);
+        }
+      } catch {
+        // ignore malformed sse packet
+      }
+    };
+
+    const pollId = window.setInterval(() => {
+      void pullPendingAndState();
+    }, 2500);
+
+    return () => {
+      active = false;
+      es.close();
+      window.clearInterval(pollId);
+    };
+  }, [isAndroidApk, edgeBridgeToken]);
+
+  const handlePairEdgeExtension = () => {
+    if (!edgeBridgeToken) {
+      setEdgePairMessage('Token da ponte ainda não está disponível.');
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent('roletavision:pair-extension', {
+        detail: {
+          appUrl: window.location.origin,
+          bridgeToken: edgeBridgeToken,
+        },
+      })
+    );
+    setEdgePairMessage('Sinal de pareamento enviado para a extensão Edge.');
   };
 
   const handleChangeBacBoScanMode = async (mode: 'auto' | 'blocks' | 'bead_plate') => {
@@ -875,9 +1225,6 @@ export default function App() {
             <span className="font-display text-lg font-bold tracking-tight text-slate-100">
               RoletaVision
             </span>
-            <span className="text-xs font-medium text-amber-300 hidden sm:inline">
-              Bac Bo Ao Vivo
-            </span>
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
@@ -1021,6 +1368,21 @@ export default function App() {
             onChangeBankrollConfig={setBankrollConfig}
             bacboScanMode={bacboScanMode}
             onChangeBacBoScanMode={handleChangeBacBoScanMode}
+            showEdgePanel={showEdgePanel}
+            onToggleEdgePanel={(open) =>
+              setShowEdgePanel((prev) => (typeof open === 'boolean' ? open : !prev))
+            }
+            edgeBridgeInfo={{
+              token: edgeBridgeToken,
+              extensionInstalled: edgeExtensionInstalled,
+              extensionActive: edgeExtensionActive,
+              autoIntake: edgeAutoIntake,
+              lastEventSummary: edgeLastEventSummary,
+              pairMessage: edgePairMessage,
+            }}
+            onToggleEdgeAutoIntake={setEdgeAutoIntake}
+            onPairEdgeExtension={handlePairEdgeExtension}
+            onCorrectLastRound={handleCorrectLastRound}
           />
         )}
       </main>

@@ -1,4 +1,5 @@
 import {
+  BacBoBankrollSnapshot,
   BacBoOutcome,
   BacBoPredictionSnapshot,
   BacBoRoundRecord,
@@ -15,6 +16,10 @@ export interface RawBacBoInput {
   betPlaced?: boolean;
   timestamp?: string;
   skipDuplicateWindow?: boolean;
+  bankrollSnapshotBefore?: BacBoBankrollSnapshot | null;
+  externalSource?: 'edge-extension' | 'manual-panel' | 'android-ocr' | 'web';
+  readingStatus?: 'confirmed' | 'dubious' | 'corrected';
+  originalReading?: BacBoRoundRecord['originalReading'];
 }
 
 export interface ValidationResult {
@@ -141,7 +146,87 @@ export function validateAndBuildBacBoRound(
     source: raw.source,
     betPlaced: isBetPlaced,
     predictionBefore: predictionBefore ?? null,
+    bankrollSnapshotBefore: raw.bankrollSnapshotBefore ?? null,
+    externalSource: raw.externalSource,
+    readingStatus: raw.readingStatus,
+    originalReading: raw.originalReading ?? null,
   };
 
   return { valid: true, record };
+}
+
+export function correctBacBoRound(
+  existing: BacBoRoundRecord,
+  correction: {
+    outcome?: BacBoOutcome | null;
+    playerTotal?: number | null;
+    bankerTotal?: number | null;
+    winningTotal?: number | null;
+    note?: string | null;
+  }
+): ValidationResult {
+  const nextP =
+    correction.playerTotal !== undefined ? correction.playerTotal : existing.playerTotal;
+  const nextB =
+    correction.bankerTotal !== undefined ? correction.bankerTotal : existing.bankerTotal;
+
+  if (nextP !== null && !isValidTotal(nextP)) {
+    return { valid: false, reason: 'Total Jogador corrigido fora do intervalo 2..12.' };
+  }
+  if (nextB !== null && !isValidTotal(nextB)) {
+    return { valid: false, reason: 'Total Banca corrigido fora do intervalo 2..12.' };
+  }
+
+  let nextOutcome =
+    correction.outcome !== undefined ? correction.outcome : existing.outcome;
+  if (nextP !== null && nextB !== null) {
+    const derived: BacBoOutcome =
+      nextP > nextB ? 'P' : nextB > nextP ? 'B' : 'T';
+    if (correction.outcome && correction.outcome !== derived) {
+      return {
+        valid: false,
+        reason: `Placar ${nextP}×${nextB} indica ${derived}, mas foi enviado ${correction.outcome}.`,
+      };
+    }
+    nextOutcome = derived;
+  }
+
+  if (nextOutcome !== 'P' && nextOutcome !== 'B' && nextOutcome !== 'T') {
+    return { valid: false, reason: 'Vencedor corrigido inválido.' };
+  }
+
+  let nextWinning =
+    correction.winningTotal !== undefined ? correction.winningTotal : null;
+  if (nextWinning !== null && !isValidTotal(nextWinning)) {
+    return { valid: false, reason: 'Total vencedor corrigido inválido (2..12).' };
+  }
+  if (nextWinning === null && nextP !== null && nextB !== null) {
+    nextWinning = nextOutcome === 'P' ? nextP : nextOutcome === 'B' ? nextB : nextP;
+  } else if (nextWinning === null && correction.outcome === undefined) {
+    nextWinning = existing.winningTotal;
+  }
+
+  const preservedOriginal =
+    existing.originalReading ?? {
+      outcome: existing.outcome,
+      playerTotal: existing.playerTotal,
+      bankerTotal: existing.bankerTotal,
+      winningTotal: existing.winningTotal,
+      reason: 'Leitura original preservada antes da correção',
+      recordedAt: existing.timestamp,
+    };
+
+  const updated: BacBoRoundRecord = {
+    ...existing,
+    outcome: nextOutcome,
+    playerTotal: nextP,
+    bankerTotal: nextB,
+    winningTotal: nextWinning,
+    readingStatus: 'corrected',
+    originalReading: preservedOriginal,
+    correctedAt: new Date().toISOString(),
+    correctionNote: correction.note ?? 'Correção manual sem perda do registo original',
+  };
+
+  return { valid: true, record: updated };
 }

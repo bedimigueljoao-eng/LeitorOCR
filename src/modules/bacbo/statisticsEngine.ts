@@ -1,3 +1,4 @@
+import { getTieMultiplier } from './bacboDatabase';
 import {
   didBetOptionHit,
   formatBetOptionShort,
@@ -9,11 +10,28 @@ import {
   BacBoOutcome,
   BacBoRoundRecord,
   BreakdownStat,
+  CutSensitivityStat,
   LastRoundEvaluation,
   StatisticsReport,
   StrategyPerformance,
   SurfStatus,
+  TotalDistributionStat,
 } from './types';
+
+// Distribuição teórica exata de soma vencedora aproximada por 2d6 (1..11 maneiras em 36)
+const SUM_2D6_WAYS: Record<number, number> = {
+  2: 1,
+  3: 2,
+  4: 3,
+  5: 4,
+  6: 5,
+  7: 6,
+  8: 5,
+  9: 4,
+  10: 3,
+  11: 2,
+  12: 1,
+};
 
 function makeStat(label: string): BreakdownStat {
   return {
@@ -74,15 +92,18 @@ export function computeBacBoStatistics(
     'Escadinha 3-2-1',
     'Surf',
     'Quebra de Surf',
+    'Estradas Derivadas',
+    'Espelho Big Road',
     'Números Iguais',
     'Números Opostos',
-    'Sequência [Núm, Cor]',
+    'Sequências 2–12',
     'Xadrez',
     'Ping-Pong',
     'Padrão 2-1',
     'Repetição',
     'Alternância',
     'Aprendizagem',
+    'Empates',
   ];
   const byPatternMap = new Map<string, BreakdownStat>();
   for (const cat of patternCategories) byPatternMap.set(cat, makeStat(cat));
@@ -212,6 +233,76 @@ export function computeBacBoStatistics(
     errorRatePct: s.suggestionsCount > 0 ? (s.misses / s.suggestionsCount) * 100 : 0,
   }));
 
+  // Distribuição 2..12 de totais vencedores e multiplicadores Empate
+  const totalBuckets = new Map<
+    number,
+    { count: number; winsP: number; winsB: number; ties: number }
+  >();
+  for (let n = 2; n <= 12; n++) {
+    totalBuckets.set(n, { count: 0, winsP: 0, winsB: 0, ties: 0 });
+  }
+  let validTotalsCount = 0;
+  for (const r of rounds) {
+    if (r.winningTotal !== null && r.winningTotal >= 2 && r.winningTotal <= 12) {
+      validTotalsCount++;
+      const entry = totalBuckets.get(r.winningTotal)!;
+      entry.count++;
+      if (r.outcome === 'P') entry.winsP++;
+      else if (r.outcome === 'B') entry.winsB++;
+      else entry.ties++;
+    }
+  }
+  const totalsDistribution: TotalDistributionStat[] = [];
+  for (let n = 2; n <= 12; n++) {
+    const entry = totalBuckets.get(n)!;
+    const theoreticalPct = Number((((SUM_2D6_WAYS[n] ?? 1) / 36) * 100).toFixed(1));
+    totalsDistribution.push({
+      total: n,
+      count: entry.count,
+      observedPct:
+        validTotalsCount > 0 ? Number(((entry.count / validTotalsCount) * 100).toFixed(1)) : 0,
+      theoreticalPct,
+      tieMultiplier: getTieMultiplier(n),
+      winsP: entry.winsP,
+      winsB: entry.winsB,
+      ties: entry.ties,
+    });
+  }
+
+  // Simulador rápido de corte (58% / 64% / 70%) sobre as avaliações walk-forward disponíveis
+  const cutThresholds = [58, 64, 70];
+  const cutEvaluatedDenominator = rounds.filter((_, idx) => Boolean(roundEvaluations?.[idx])).length;
+  const cutSensitivity: CutSensitivityStat[] = cutThresholds.map((th) => {
+    let entries = 0;
+    let hits = 0;
+    let misses = 0;
+    for (let idx = 0; idx < rounds.length; idx++) {
+      const ev = roundEvaluations?.[idx];
+      if (!ev) continue;
+      const candBet = ev.candidateBet ?? ev.recommendedBet;
+      const rawConf = ev.rawConvergencePct ?? ev.confidencePct;
+      if (candBet === 'NONE') continue;
+      const nonCutFailed = ev.entryGateChecks.some(
+        (g) => g.id !== 'corte_confianca' && !g.passed
+      );
+      if (!nonCutFailed && rawConf >= th) {
+        entries++;
+        if (didBetOptionHit(candBet, rounds[idx].outcome)) hits++;
+        else misses++;
+      }
+    }
+    const denom = Math.max(1, cutEvaluatedDenominator);
+    return {
+      thresholdPct: th,
+      entries,
+      hits,
+      misses,
+      hitRatePct: entries > 0 ? Number(((hits / entries) * 100).toFixed(1)) : 0,
+      selectivityPct:
+        cutEvaluatedDenominator > 0 ? Number(((entries / denom) * 100).toFixed(1)) : 0,
+    };
+  });
+
   return {
     overall,
     placedBets,
@@ -236,5 +327,7 @@ export function computeBacBoStatistics(
       len5Plus,
     },
     byPattern: Array.from(byPatternMap.values()),
+    totalsDistribution,
+    cutSensitivity,
   };
 }

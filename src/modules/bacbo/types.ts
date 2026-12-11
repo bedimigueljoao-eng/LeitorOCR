@@ -12,6 +12,15 @@ export interface BigRoadColumn {
   endRoundIndex: number;
 }
 
+export interface BigRoadGridCell {
+  col: number;
+  row: number;
+  side: 'P' | 'B';
+  tieCount: number;
+  colIndex: number;
+  stepInCol: number;
+}
+
 export interface DerivedRoadsReport {
   bigRoadColumns: BigRoadColumn[];
   bigEyeBoy: DerivedRoadMark[];
@@ -61,14 +70,24 @@ export interface BacBoBankrollConfig {
   stopGreenPct: number; // 4..6 (%)
   stopLossPct: number; // default 15 (%)
   maxGale: 0 | 1 | 2; // G0, G1, G2
+  galeStep?: 0 | 1 | 2; // nível atual de recuperação (0=base, 1=G1 2x, 2=G2 4x)
   operandoGordura: boolean;
   autoGordura: boolean;
+}
+
+export interface BacBoBankrollSnapshot {
+  bancaAtual: number;
+  operandoGordura: boolean;
+  galeStep: 0 | 1 | 2;
+  deltaApplied: number;
 }
 
 export interface BacBoBankrollPlan {
   stakeCor: number;
   stakeEmpate: number;
   totalRisco: number;
+  galeStep: 0 | 1 | 2;
+  galeMultiplier: number;
   devolucaoCorEmpate: number;
   retornoEmpate4x: number;
   retornoEmpate88x: number;
@@ -133,6 +152,19 @@ export interface BacBoRoundRecord {
   source: 'ocr' | 'manual' | 'import';
   betPlaced?: boolean; // true = aposta efetivamente realizada pelo utilizador
   predictionBefore?: BacBoPredictionSnapshot | null;
+  bankrollSnapshotBefore?: BacBoBankrollSnapshot | null;
+  externalSource?: 'edge-extension' | 'manual-panel' | 'android-ocr' | 'web';
+  readingStatus?: 'confirmed' | 'dubious' | 'corrected';
+  originalReading?: {
+    outcome: BacBoOutcome;
+    playerTotal: number | null;
+    bankerTotal: number | null;
+    winningTotal: number | null;
+    reason?: string;
+    recordedAt: string;
+  } | null;
+  correctedAt?: string | null;
+  correctionNote?: string | null;
 }
 
 export interface BacBoPredictionSnapshot {
@@ -437,6 +469,26 @@ export interface LastRoundEvaluation {
   surfStatus: SurfStatus;
 }
 
+export interface TotalDistributionStat {
+  total: number; // 2..12
+  count: number;
+  observedPct: number;
+  theoreticalPct: number;
+  tieMultiplier: number;
+  winsP: number;
+  winsB: number;
+  ties: number;
+}
+
+export interface CutSensitivityStat {
+  thresholdPct: number;
+  entries: number;
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  selectivityPct: number;
+}
+
 export interface StatisticsReport {
   overall: BreakdownStat; // Apenas apostas/previsões reais ao vivo (NUNCA mistura histórico importado)
   placedBets: BreakdownStat; // Apenas jogadas marcadas como aposta efetivamente realizada
@@ -461,6 +513,8 @@ export interface StatisticsReport {
     len5Plus: BreakdownStat;
   };
   byPattern: BreakdownStat[];
+  totalsDistribution: TotalDistributionStat[];
+  cutSensitivity: CutSensitivityStat[];
 }
 
 export interface ProbabilityBreakdown {
@@ -500,4 +554,76 @@ export interface BacBoTestReport {
   passed: number;
   failed: number;
   cases: BacBoTestCaseResult[];
+}
+
+export type EdgeBridgeEventType =
+  | 'history_batch'
+  | 'live_round'
+  | 'manual_round'
+  | 'correct_last';
+
+export interface EdgeBridgeSequenceHints {
+  roadLength: number;
+  lastRunSide: 'P' | 'B' | null;
+  lastRunLength: number;
+  alternatingCount: number;
+  summary?: string;
+}
+
+export interface EdgeBridgeIngestEvent {
+  clientEventId: string;
+  type: EdgeBridgeEventType;
+  timestamp: string;
+  playerTotal: number | null;
+  bankerTotal: number | null;
+  winningTotal: number | null;
+  outcome: BacBoOutcome | null;
+  items?: { outcome: BacBoOutcome; total: number | null }[];
+  sequenceHints?: EdgeBridgeSequenceHints | null;
+  dubious?: boolean;
+  dubiousReason?: string | null;
+  betPlaced?: boolean;
+  correctionNote?: string | null;
+}
+
+export interface EdgeAppSyncSnapshot {
+  updatedAt: string;
+  appActive: boolean;
+  roundsCount: number;
+  lastRound: {
+    roundNumber: number;
+    outcome: BacBoOutcome;
+    playerTotal: number | null;
+    bankerTotal: number | null;
+    winningTotal: number | null;
+    readingStatus?: 'confirmed' | 'dubious' | 'corrected';
+    timestamp: string;
+  } | null;
+  lastReadingStatus: string;
+  prediction: {
+    entryDecision: EntryDecision;
+    recommendedBet: BacBoBetOption;
+    recommendedLabel: string;
+    statusLabel: string;
+    realisticProbPct: number;
+    uncertaintyPct: number;
+    confidencePct: number;
+    blockedReason: string | null;
+    stakeSplitLabel: string;
+    analysisDurationMs: number;
+  };
+  stats: {
+    totalEvaluated: number;
+    placedCount: number;
+    hits: number;
+    misses: number;
+    hitRatePct: number;
+    last4Evaluations: {
+      roundNumber: number;
+      predictedLabel: string;
+      actualLabel: string;
+      hit: boolean;
+      tieCovered: boolean;
+    }[];
+  };
 }
