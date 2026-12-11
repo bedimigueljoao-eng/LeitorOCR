@@ -1,4 +1,5 @@
 import { buildBeadPlate } from './bacboHistory';
+import { analyzeDerivedRoads } from './derivedRoads';
 import { computeCalibratedProbabilities, runLearningEngine } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
@@ -16,6 +17,7 @@ export * from './bacboDatabase';
 export * from './bacboHistory';
 export * from './bacboOcr';
 export * from './bacboResultProcessor';
+export * from './derivedRoads';
 export * from './streakEngine';
 export * from './patternEngine';
 export * from './tieAnalyzer';
@@ -37,6 +39,7 @@ export function analyzeBacBoEngine(
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   const beadPlate = buildBeadPlate(rounds);
+  const derivedRoads = analyzeDerivedRoads(rounds);
   const streaks = analyzeStreaks(rounds);
   const patterns = analyzePatterns(rounds);
   const ties = analyzeTies(rounds);
@@ -66,6 +69,7 @@ export function analyzeBacBoEngine(
     : 'Nenhuma';
 
   const currentSnapshot: BacBoPredictionSnapshot = {
+    entryDecision: strategies.entryDecision,
     suggestion: strategies.finalSuggestion,
     recommendedBet: strategies.recommendedBet,
     tieHedgeRecommended: strategies.tieHedgeActive,
@@ -105,6 +109,7 @@ export function analyzeBacBoEngine(
     totalRounds: rounds.length,
     lastOutcome: rounds.length > 0 ? rounds[rounds.length - 1].outcome : null,
     beadPlate,
+    derivedRoads,
     streaks,
     patterns,
     ties,

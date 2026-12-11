@@ -21,7 +21,7 @@ export const DEFAULT_BANKROLL_CONFIG: BacBoBankrollConfig = {
   bancaAtual: 1000,
   stakePct: 3,
   tieProtectionPct: 10,
-  corteMinimoPct: 58,
+  corteMinimoPct: 64,
   stopGreenPct: 5,
   stopLossPct: 15,
   maxGale: 1,

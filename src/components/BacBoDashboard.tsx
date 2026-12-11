@@ -565,7 +565,8 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
     return cols;
   }, [analysis.beadPlate]);
 
-  const { probabilities, strategies, streaks, ties, patterns, statistics, learning } = analysis;
+  const { probabilities, strategies, streaks, ties, patterns, statistics, learning, derivedRoads } =
+    analysis;
   const roundCycle = getBacBoRoundCycleStatus(lastLiveResultAt, cycleNowMs ?? Date.now());
   const betStyle = betOptionStyle(strategies.recommendedBet);
   const bankrollPlan = useMemo(
@@ -621,7 +622,8 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         `${bankrollConfig.corteMinimoPct}% · Stake ${bankrollConfig.stakePct}% + ${bankrollConfig.tieProtectionPct}% Empate (90% devolução cor + 4x..88x).`,
       `Sessão: Base ${baseCount} · Ao vivo ${sessionCount} · Memória Global ${persistentMemory.totalLearnedRounds} jogadas (${persistentMemory.sessionsCount} sessões).`,
       `Últimas 12 [NÚMERO COR]: ${recent12 || 'Mesa vazia'}`,
-      `Leitura Atual: ${strategies.statusLabel} | Sugestão: ${strategies.recommendedLabel} (${strategies.confidencePct}%) | Surf: ${streaks.surf.status} (${streaks.surf.summary})`,
+      `Decisão: ${strategies.entryDecision === 'PODES_APOSTAR' ? 'PODES APOSTAR' : 'NÃO APOSTAR (AGUARDAR)'} (${strategies.statusLabel}) | Sugestão: ${strategies.recommendedLabel} (${strategies.confidencePct}%) | Surf: ${streaks.surf.status} (${streaks.surf.summary})`,
+      `Estradas Derivadas: ${derivedRoads.summary} | Índice Caos: ${(derivedRoads.choppyIndex * 100).toFixed(0)}%`,
       `Gale/Entrada: ${strategies.galeAdvice} | Banca: ${bankrollConfig.bancaAtual.toFixed(2)} (Stake Cor ${bankrollPlan.stakeCor.toFixed(2)} + Empate ${bankrollPlan.stakeEmpate.toFixed(2)})`,
       activeSignalsTxt ? `Sinais Ativos: ${activeSignalsTxt}` : 'Sinais Ativos: Nenhum acima do corte.',
       'Diretriz obrigatória: Tratar todas as leituras como critério de organização e disciplina, nunca como garantia matemática, pois cada lançamento de dados é aleatório e independente.',
@@ -1026,6 +1028,39 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         <div className="space-y-5">
           {/* HERO: APOSTA RECOMENDADA (SINGLE OU DUPLA) + ALERTA DE SURF */}
           <section className={`rounded-xl border p-5 space-y-4 ${betStyle.panel}`}>
+            {/* Decisão Explícita de Entrada: PODES APOSTAR vs NÃO APOSTAR */}
+            <div
+              className={`rounded-lg border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                strategies.entryDecision === 'PODES_APOSTAR'
+                  ? 'border-emerald-500/60 bg-emerald-950/35 text-emerald-200'
+                  : 'border-amber-500/45 bg-amber-950/20 text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {strategies.entryDecision === 'PODES_APOSTAR' ? (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Ban className="h-5 w-5 text-amber-300 shrink-0" />
+                )}
+                <div>
+                  <div className="font-display text-sm sm:text-base font-bold tracking-wide">
+                    {strategies.entryDecision === 'PODES_APOSTAR'
+                      ? 'PODES APOSTAR — Critérios Validados'
+                      : 'NÃO APOSTAR — AGUARDAR MELHOR CENÁRIO'}
+                  </div>
+                  <div className="text-[11px] opacity-85">
+                    {strategies.entryDecision === 'PODES_APOSTAR'
+                      ? `${strategies.agreeingCount} estratégias convergentes + Estradas Derivadas alinhadas + cenário Xadrez positivo.`
+                      : 'O motor exige alinhamento multi-critério sólido para evitar apostas em ruído aleatório.'}
+                  </div>
+                </div>
+              </div>
+              <div className="font-mono text-xs font-bold tabular-nums shrink-0">
+                {strategies.entryGateChecks.filter((g) => g.passed).length}/
+                {strategies.entryGateChecks.length} critérios
+              </div>
+            </div>
+
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
@@ -1037,9 +1072,11 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     className={
                       strategies.statusLabel === 'BLOQUEADO (SURF 6+)'
                         ? 'text-red-400 font-bold'
-                        : strategies.statusLabel === 'CORTE ABAIXO DO MÍNIMO'
+                        : strategies.statusLabel === 'CORTE ABAIXO DO MÍNIMO' ||
+                          strategies.statusLabel === 'NÃO APOSTAR (AGUARDAR)'
                         ? 'text-amber-300 font-bold'
-                        : strategies.statusLabel === 'PADRÃO IDENTIFICADO'
+                        : strategies.statusLabel === 'PODES APOSTAR' ||
+                          strategies.statusLabel === 'PADRÃO IDENTIFICADO'
                         ? 'text-emerald-300 font-bold'
                         : ''
                     }
@@ -1177,6 +1214,80 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 <span>{strategies.flipHandAlert}</span>
               </div>
             )}
+
+            {/* Checklist dos 6 Critérios de Aprovação + Estradas Derivadas */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+              {strategies.entryGateChecks.map((gate) => (
+                <div
+                  key={gate.id}
+                  className={`rounded-lg border px-3 py-2 flex items-start gap-2 ${
+                    gate.passed
+                      ? 'border-emerald-500/35 bg-emerald-950/20 text-emerald-200'
+                      : 'border-slate-800 bg-[#0B0F17] text-slate-300'
+                  }`}
+                >
+                  {gate.passed ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-100 truncate">{gate.label}</div>
+                    <div className="font-mono text-[10px] text-slate-400 truncate">
+                      {gate.detail}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+                <span className="font-sans font-semibold text-slate-200">Estradas Derivadas:</span>
+                <span
+                  className={
+                    derivedRoads.lastBigEye === 'ESTAVEL'
+                      ? 'text-red-300'
+                      : derivedRoads.lastBigEye === 'CAOTICO'
+                      ? 'text-blue-300'
+                      : 'text-slate-500'
+                  }
+                >
+                  Olho Grande: {derivedRoads.lastBigEye ?? '—'}
+                </span>
+                <span
+                  className={
+                    derivedRoads.lastSmallRoad === 'ESTAVEL'
+                      ? 'text-red-300'
+                      : derivedRoads.lastSmallRoad === 'CAOTICO'
+                      ? 'text-blue-300'
+                      : 'text-slate-500'
+                  }
+                >
+                  Estrada Peq.: {derivedRoads.lastSmallRoad ?? '—'}
+                </span>
+                <span
+                  className={
+                    derivedRoads.lastCockroach === 'ESTAVEL'
+                      ? 'text-red-300'
+                      : derivedRoads.lastCockroach === 'CAOTICO'
+                      ? 'text-blue-300'
+                      : 'text-slate-500'
+                  }
+                >
+                  Barata: {derivedRoads.lastCockroach ?? '—'}
+                </span>
+                <span className="text-slate-400">
+                  Estabilidade {derivedRoads.stabilityPct.toFixed(0)}% · Caos{' '}
+                  {(derivedRoads.choppyIndex * 100).toFixed(0)}%
+                </span>
+              </div>
+              {derivedRoads.mirrorInsight && (
+                <span className="text-[11px] text-amber-300 font-medium">
+                  {derivedRoads.mirrorInsight}
+                </span>
+              )}
+            </div>
 
             {strategies.blockedReason && (
               <div className="rounded-lg border border-red-500/45 bg-red-500/10 px-4 py-2.5 text-xs text-red-200 flex items-center gap-2">
@@ -2053,9 +2164,88 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         </div>
       )}
 
-      {/* SECÇÃO 2: PADRÕES, SURF E EMPATES */}
+      {/* SECÇÃO 2: PADRÕES, ESTRADAS DERIVADAS, SURF E EMPATES */}
       {activeTab === 'patterns' && (
         <div className="space-y-5">
+          {/* Big Road & Estradas Derivadas (Olho Grande, Estrada Pequena, Barata & Espelho) */}
+          <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+                <Layers className="h-4 w-4 text-amber-300" />
+                <span>Big Road &amp; Estradas Derivadas (Olho Grande, Pequena, Barata &amp; Espelho)</span>
+              </h2>
+              <span className="font-mono text-xs text-slate-300 tabular-nums">
+                {derivedRoads.bigRoadColumns.length} colunas · Estabilidade{' '}
+                {derivedRoads.stabilityPct.toFixed(0)}% · Caos{' '}
+                {(derivedRoads.choppyIndex * 100).toFixed(0)}%
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-300">{derivedRoads.summary}</p>
+
+            {derivedRoads.bigRoadColumns.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-mono text-slate-400">
+                  Últimas colunas da Big Road (Profundidade P/B):
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-xs tabular-nums">
+                  {derivedRoads.bigRoadColumns.slice(-16).map((col, idx) => (
+                    <span
+                      key={`${col.startRoundIndex}-${idx}`}
+                      className={`rounded border px-2 py-1 font-bold ${
+                        col.side === 'P'
+                          ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
+                          : 'border-red-500/40 bg-red-500/15 text-red-300'
+                      }`}
+                    >
+                      {col.side === 'P' ? 'Az' : 'Vm'} {col.length}×
+                      {col.tieCount > 0 ? ` (+${col.tieCount}T)` : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              {[
+                { label: 'Olho Grande (Big Eye · k=1)', marks: derivedRoads.bigEyeBoy },
+                { label: 'Estrada Pequena (Small · k=2)', marks: derivedRoads.smallRoad },
+                { label: 'Barata (Cockroach · k=3)', marks: derivedRoads.cockroachPig },
+              ].map((road) => (
+                <div
+                  key={road.label}
+                  className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3 space-y-2"
+                >
+                  <div className="font-semibold text-slate-200">{road.label}</div>
+                  {road.marks.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">Aguardando mais colunas...</div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                      {road.marks.slice(-16).map((m, idx) => (
+                        <span
+                          key={idx}
+                          className={`rounded px-1.5 py-0.5 font-bold ${
+                            m === 'ESTAVEL'
+                              ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                              : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                          }`}
+                        >
+                          {m === 'ESTAVEL' ? 'E' : 'C'}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {derivedRoads.mirrorInsight && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+                <strong>Simetria em Espelho:</strong> {derivedRoads.mirrorInsight}
+              </div>
+            )}
+          </section>
+
           {/* Surf e Corridas */}
           <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

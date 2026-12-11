@@ -12,7 +12,7 @@ import {
   saveRounds,
   updatePersistentMemoryWithRound,
 } from './bacboDatabase';
-import { analyzeBacBoEngine } from './index';
+import { analyzeBacBoEngine, analyzeDerivedRoads, buildBigRoad } from './index';
 import {
   buildPreSessionBacBoRounds,
   classifyBacBoPixelHsv,
@@ -688,11 +688,15 @@ export function runAllBacBoTests(): BacBoTestReport {
 
   // 18. Separação Rigorosa: Histórico Importado vs Apostas Efetivas
   try {
+    const shoeTemplate: BacBoOutcome[] = [
+      'P', 'B', 'P', 'B', 'P', 'B', 'P', 'P', 'P', 'B',
+      'P', 'P', 'P', 'B', 'P', 'P', 'P', 'B', 'T', 'B',
+    ];
     const importedItems: { outcome: BacBoOutcome; total: number | null }[] = Array.from(
       { length: 40 },
       (_, idx) => ({
-        outcome: (idx % 5 === 0 ? 'B' : idx % 7 === 0 ? 'T' : 'P') as BacBoOutcome,
-        total: 8,
+        outcome: shoeTemplate[idx % shoeTemplate.length],
+        total: 5 + (idx % 6),
       })
     );
     const baseImported = buildPreSessionBacBoRounds(importedItems, [], 'replace');
@@ -758,16 +762,17 @@ export function runAllBacBoTests(): BacBoTestReport {
 
   // 20. Recuperação de Apostas Duplas & Cenários Xadrez
   try {
-    // 10 jogadas sem empate + cores opostas 8 Azul -> 8 Vermelho
+    // 10 jogadas em alternância limpa sem empate + cores opostas 8 Azul -> 8 Vermelho
     const seq = makeRoundsFromSeq(
-      ['B', 'P', 'B', 'P', 'B', 'P', 'B', 'P', 'P', 'B'],
-      [7, 9, 6, 10, 5, 9, 6, 10, 8, 8]
+      ['P', 'B', 'P', 'B', 'P', 'B', 'P', 'B', 'P', 'B'],
+      [7, 9, 6, 10, 5, 9, 7, 9, 8, 8]
     );
     const eng = analyzeBacBoEngine(seq, null, { corteMinimoPct: 55, tieProtectionPct: 10 });
     const hasDual =
       (eng.strategies.recommendedBet === 'PT' || eng.strategies.recommendedBet === 'BT') &&
       eng.strategies.dualBetRisk !== null;
     const ok =
+      eng.strategies.entryDecision === 'PODES_APOSTAR' &&
       hasDual &&
       eng.strategies.chessScenarios.length === 6 &&
       (eng.strategies.dualBetRisk?.winProbPct ?? 0) > 50 &&
@@ -777,7 +782,7 @@ export function runAllBacBoTests(): BacBoTestReport {
       passed: ok,
       details: ok
         ? `Recuperou dupla ${eng.strategies.recommendedBet} (${eng.strategies.dualBetRisk?.winProbPct.toFixed(1)}% cobertura) com ${eng.strategies.chessScenarios.length} cenários avaliados.`
-        : `Falha dupla/xadrez: bet=${eng.strategies.recommendedBet}, scenarios=${eng.strategies.chessScenarios.length}.`,
+        : `Falha dupla/xadrez: dec=${eng.strategies.entryDecision}, bet=${eng.strategies.recommendedBet}, scenarios=${eng.strategies.chessScenarios.length}.`,
     });
   } catch (e) {
     cases.push({ name: 'Apostas Duplas & Cenários Xadrez', passed: false, details: String(e) });
@@ -881,6 +886,92 @@ export function runAllBacBoTests(): BacBoTestReport {
     });
   } catch (e) {
     cases.push({ name: 'Leitor Offline 2–12 & Velocidade', passed: false, details: String(e) });
+  }
+
+  // 23. Big Road & Estradas Derivadas (Olho Grande, Estrada Pequena, Barata & Espelho)
+  try {
+    const roadRounds = makeRoundsFromSeq([
+      'P', 'P', 'T', 'P',
+      'B',
+      'P', 'P', 'P',
+      'B',
+      'P', 'P',
+    ]);
+    const bigRoad = buildBigRoad(roadRounds);
+    const derived = analyzeDerivedRoads(roadRounds);
+    const ok =
+      bigRoad.columns.length === 5 &&
+      bigRoad.columns[0].length === 3 &&
+      bigRoad.columns[0].tieCount === 1 &&
+      derived.bigEyeBoy.length > 0 &&
+      derived.smallRoad.length > 0 &&
+      derived.cockroachPig.length > 0 &&
+      derived.mirrorAction === 'CONTINUE' &&
+      derived.mirrorSuggestedSide === 'P';
+    cases.push({
+      name: 'Big Road & Estradas Derivadas',
+      passed: ok,
+      details: ok
+        ? `Big Road com ${bigRoad.columns.length} colunas (Empate anexado sem quebrar), 3 estradas derivadas e espelho ${derived.mirrorAction} (${derived.mirrorSuggestedSide}).`
+        : `Falha Big Road/Derivadas: cols=${bigRoad.columns.length}, bigEye=${derived.bigEyeBoy.length}, mirror=${derived.mirrorAction}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Big Road & Estradas Derivadas', passed: false, details: String(e) });
+  }
+
+  // 24. Filtro Rigoroso: NÃO APOSTAR em Ruído / Mesa Dividida / Sequência Curta 2x
+  try {
+    const noisyRounds = makeRoundsFromSeq(
+      ['P', 'B', 'B', 'P', 'P', 'P', 'B', 'T', 'P', 'B', 'B', 'P', 'T', 'B', 'P', 'P'],
+      [6, 9, 5, 11, 7, 10, 4, 7, 9, 11, 6, 8, 7, 10, 5, 9]
+    );
+    const noisyReport = runStrategyEngine(noisyRounds, { corteMinimoPct: 64 });
+
+    const short2xRounds = makeRoundsFromSeq(
+      ['P', 'B', 'P', 'B', 'P', 'B', 'P', 'B', 'P', 'P'],
+      [6, 10, 5, 11, 7, 9, 4, 10, 6, 9]
+    );
+    const short2xReport = runStrategyEngine(short2xRounds, { corteMinimoPct: 64 });
+
+    const ok =
+      noisyReport.entryDecision === 'NAO_APOSTAR' &&
+      noisyReport.finalSuggestion === 'NONE' &&
+      noisyReport.recommendedBet === 'NONE' &&
+      short2xReport.entryDecision === 'NAO_APOSTAR' &&
+      short2xReport.finalSuggestion === 'NONE';
+    cases.push({
+      name: 'Filtro Rigoroso NÃO APOSTAR em Ruído',
+      passed: ok,
+      details: ok
+        ? `Bloqueou mesa ruidosa (${noisyReport.statusLabel}) e sequência isolada de 2x (${short2xReport.statusLabel}) sem forçar palpite.`
+        : `Falha filtro ruído: noisy=${noisyReport.entryDecision}/${noisyReport.finalSuggestion}, short2x=${short2xReport.entryDecision}/${short2xReport.finalSuggestion}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Filtro Rigoroso NÃO APOSTAR em Ruído', passed: false, details: String(e) });
+  }
+
+  // 25. Aprovação Completa PODES APOSTAR (6/6 Critérios Validados)
+  try {
+    const cleanSurfRounds = makeRoundsFromSeq([
+      'B', 'P', 'P', 'P', 'B', 'P', 'P', 'P', 'B', 'P', 'P', 'P',
+    ]);
+    const eng = analyzeBacBoEngine(cleanSurfRounds, null, { corteMinimoPct: 64 });
+    const passedCount = eng.strategies.entryGateChecks.filter((g) => g.passed).length;
+    const ok =
+      eng.strategies.entryDecision === 'PODES_APOSTAR' &&
+      eng.strategies.statusLabel === 'PODES APOSTAR' &&
+      eng.strategies.finalSuggestion === 'P' &&
+      passedCount === eng.strategies.entryGateChecks.length &&
+      eng.strategies.agreeingCount >= 2;
+    cases.push({
+      name: 'Aprovação PODES APOSTAR (6/6 Critérios)',
+      passed: ok,
+      details: ok
+        ? `Aprovou PODES APOSTAR (${eng.strategies.recommendedLabel}, ${passedCount}/${eng.strategies.entryGateChecks.length} critérios, ${eng.strategies.agreeingCount} estratégias convergentes).`
+        : `Falha aprovação 6/6: dec=${eng.strategies.entryDecision}, status=${eng.strategies.statusLabel}, gates=${passedCount}/${eng.strategies.entryGateChecks.length}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Aprovação PODES APOSTAR (6/6 Critérios)', passed: false, details: String(e) });
   }
 
   const passed = cases.filter((c) => c.passed).length;

@@ -1,6 +1,42 @@
 export type BacBoOutcome = 'P' | 'B' | 'T';
 export type BacBoSuggestion = BacBoOutcome | 'NONE';
 export type BacBoBetOption = 'P' | 'B' | 'T' | 'PT' | 'BT' | 'NONE';
+export type DerivedRoadMark = 'ESTAVEL' | 'CAOTICO';
+export type EntryDecision = 'PODES_APOSTAR' | 'NAO_APOSTAR';
+
+export interface BigRoadColumn {
+  side: 'P' | 'B';
+  length: number;
+  tieCount: number;
+  startRoundIndex: number;
+  endRoundIndex: number;
+}
+
+export interface DerivedRoadsReport {
+  bigRoadColumns: BigRoadColumn[];
+  bigEyeBoy: DerivedRoadMark[];
+  smallRoad: DerivedRoadMark[];
+  cockroachPig: DerivedRoadMark[];
+  lastBigEye: DerivedRoadMark | null;
+  lastSmallRoad: DerivedRoadMark | null;
+  lastCockroach: DerivedRoadMark | null;
+  alignment: 'TODOS_ESTAVEIS' | 'TODOS_CAOTICOS' | 'DIVIDIDO' | 'INCOMPLETO';
+  stabilityPct: number;
+  choppyIndex: number; // 0..1 (>= 0.72 indica mesa errática/ruído)
+  justBrokeLongStreak: boolean;
+  avgWinMargin: number | null;
+  mirrorInsight: string | null;
+  mirrorAction: 'CONTINUE' | 'FLIP' | null;
+  mirrorSuggestedSide: 'P' | 'B' | null;
+  summary: string;
+}
+
+export interface EntryGateCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
 
 export type SurfStatus =
   | 'SURF_ATIVO'
@@ -100,6 +136,7 @@ export interface BacBoRoundRecord {
 }
 
 export interface BacBoPredictionSnapshot {
+  entryDecision?: EntryDecision;
   suggestion: BacBoSuggestion;
   recommendedBet: BacBoBetOption;
   tieHedgeRecommended: boolean;
@@ -282,6 +319,8 @@ export interface StrategyPerformance {
 
 export interface StrategyEngineReport {
   strategies: StrategyPerformance[];
+  entryDecision: EntryDecision;
+  entryGateChecks: EntryGateCheck[];
   finalSuggestion: BacBoSuggestion;
   recommendedBet: BacBoBetOption;
   recommendedLabel: string;
@@ -307,7 +346,9 @@ export interface StrategyEngineReport {
   agreeingNames: string[];
   bestStrategyName: string | null;
   statusLabel:
+    | 'PODES APOSTAR'
     | 'PADRÃO IDENTIFICADO'
+    | 'NÃO APOSTAR (AGUARDAR)'
     | 'SINAIS CONTRADITÓRIOS'
     | 'CORTE ABAIXO DO MÍNIMO'
     | 'BLOQUEADO (SURF 6+)'
@@ -435,6 +476,7 @@ export interface BacBoEngineAnalysis {
   totalRounds: number;
   lastOutcome: BacBoOutcome | null;
   beadPlate: BacBoBeadCell[];
+  derivedRoads: DerivedRoadsReport;
   streaks: StreakReport;
   patterns: PatternReport;
   ties: TieAnalysisReport;

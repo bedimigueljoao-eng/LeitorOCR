@@ -650,10 +650,25 @@ export default function App() {
           </div>
         )}
 
-        {/* Cartão Principal Compacto: Aposta Recomendada + Dupla + Surf */}
-        <div className="rounded-md border border-slate-800 bg-[#131924] p-2 space-y-1">
+        {/* Cartão Principal Compacto: Decisão PODES APOSTAR vs NÃO APOSTAR + Dupla + Estradas */}
+        <div
+          className={`rounded-md border p-2 space-y-1 ${
+            strategies.entryDecision === 'PODES_APOSTAR'
+              ? 'border-emerald-500/60 bg-emerald-950/25'
+              : 'border-amber-500/40 bg-[#131924]'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wide shrink-0 ${
+                  strategies.entryDecision === 'PODES_APOSTAR'
+                    ? 'border-emerald-400/60 bg-emerald-500 text-slate-950'
+                    : 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                }`}
+              >
+                {strategies.entryDecision === 'PODES_APOSTAR' ? 'PODES APOSTAR' : 'NÃO APOSTAR'}
+              </span>
               <span
                 className={`rounded border px-2 py-0.5 text-[11px] font-bold tracking-wide truncate ${betBadgeClass(
                   strategies.recommendedBet
@@ -662,15 +677,20 @@ export default function App() {
                 {formatBetOptionLabel(strategies.recommendedBet)}
               </span>
               <span className="font-mono text-[10px] font-bold text-slate-200 tabular-nums shrink-0">
-                {strategies.realisticProbPct.toFixed(1)}% ±{strategies.uncertaintyPct}% ·{' '}
-                {strategies.stakeSplitLabel}
+                {strategies.entryDecision === 'PODES_APOSTAR'
+                  ? `${strategies.realisticProbPct.toFixed(1)}% ±${strategies.uncertaintyPct}%`
+                  : `${strategies.entryGateChecks.filter((g) => g.passed).length}/${strategies.entryGateChecks.length} crit.`}
               </span>
             </div>
             <span className="text-[10px] font-mono text-amber-300 shrink-0">
               {streaks.surf.recommendation}
             </span>
           </div>
-          <div className="text-[10px] text-slate-300 truncate">{streaks.surf.summary}</div>
+          <div className="text-[10px] text-slate-300 truncate">
+            {strategies.entryDecision === 'PODES_APOSTAR'
+              ? `${strategies.stakeSplitLabel} · ${analysis.derivedRoads.summary}`
+              : strategies.blockedReason ?? analysis.derivedRoads.summary}
+          </div>
         </div>
 
         {/* Barra das Últimas 5 Previsões (CERTO / ERRADO) */}
