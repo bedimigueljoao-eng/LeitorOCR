@@ -37,11 +37,14 @@ function addOutcome(stat: BreakdownStat, hit: boolean): void {
 export function computeBacBoStatistics(
   rounds: BacBoRoundRecord[],
   strategiesPerf: StrategyPerformance[],
-  roundEvaluations?: ConsensusEvaluation[]
+  roundEvaluations?: (ConsensusEvaluation | undefined)[]
 ): StatisticsReport {
-  const overall = makeStat('Desempenho Geral');
-  const last50 = makeStat('Últimas 50 Sugestões');
-  const last100 = makeStat('Últimas 100 Sugestões');
+  const overall = makeStat('Previsões Ao Vivo');
+  const placedBets = makeStat('Apostas Efetivamente Realizadas');
+  const livePredictions = makeStat('Previsões Ao Vivo');
+  const historicalBacktest = makeStat('Backtest Histórico (Simulação)');
+  const last50 = makeStat('Últimas 50 Previsões Ao Vivo');
+  const last100 = makeStat('Últimas 100 Previsões Ao Vivo');
 
   const byOption: Record<BacBoOutcome, BreakdownStat> = {
     P: makeStat('Azul (Jogador)'),
@@ -73,6 +76,7 @@ export function computeBacBoStatistics(
     'Quebra de Surf',
     'Números Iguais',
     'Números Opostos',
+    'Sequência [Núm, Cor]',
     'Xadrez',
     'Ping-Pong',
     'Padrão 2-1',
@@ -83,38 +87,63 @@ export function computeBacBoStatistics(
   const byPatternMap = new Map<string, BreakdownStat>();
   for (const cat of patternCategories) byPatternMap.set(cat, makeStat(cat));
 
-  const evaluatedEvents: { bet: BacBoBetOption; hit: boolean }[] = [];
+  const evaluatedLiveEvents: { bet: BacBoBetOption; hit: boolean }[] = [];
   const evalHistory: LastRoundEvaluation[] = [];
+
+  let importedCount = 0;
+  let liveCount = 0;
 
   for (let i = 0; i < rounds.length; i++) {
     const r = rounds[i];
-    const prefix = rounds.slice(0, i);
+    const isImported = r.source === 'import';
+    if (isImported) importedCount++;
+    else liveCount++;
 
-    let betOption: BacBoBetOption = 'NONE';
-    let patternTags: string[] = [];
-    let surfStatus: SurfStatus = 'SEM_SURF';
-
-    if (r.predictionBefore) {
-      betOption =
-        r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE';
-      patternTags = r.predictionBefore.detectedPatterns ?? [];
-      surfStatus = r.predictionBefore.surfStatus ?? 'SEM_SURF';
-    } else if (i >= 8) {
-      const evalPrev = roundEvaluations?.[i] ?? evaluateCurrentConsensus(prefix);
-      betOption = evalPrev.recommendedBet;
-      patternTags = evalPrev.signals
-        .filter((s) => s.active && s.suggestion === evalPrev.finalSuggestion)
-        .map((s) => s.patternTag);
+    // 1) Rodadas históricas importadas: vão APENAS para historicalBacktest (nunca para overall / apostas reais / últimas 5)
+    if (isImported) {
+      if (i >= 8) {
+        const evalPrev =
+          roundEvaluations?.[i] ??
+          (roundEvaluations
+            ? undefined
+            : evaluateCurrentConsensus(rounds.slice(Math.max(0, i - 90), i)));
+        if (evalPrev && evalPrev.recommendedBet !== 'NONE') {
+          const isHistHit = didBetOptionHit(evalPrev.recommendedBet, r.outcome);
+          addOutcome(historicalBacktest, isHistHit);
+        }
+      }
+      continue;
     }
 
-    // Regra: se não houver sugestão (AGUARDAR), NÃO contabilizar como erro
+    // 2) Rodadas ao vivo: só contabilizam se havia uma previsão real registada antes da jogada
+    if (!r.predictionBefore) {
+      continue;
+    }
+
+    const betOption: BacBoBetOption =
+      r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE';
     if (betOption === 'NONE') continue;
 
+    const patternTags = r.predictionBefore.detectedPatterns ?? [];
+    const surfStatus: SurfStatus = r.predictionBefore.surfStatus ?? 'SEM_SURF';
+    const assignedProbPct = Number(
+      (
+        r.predictionBefore.realisticProbPct ??
+        r.predictionBefore.confidencePct ??
+        50
+      ).toFixed(1)
+    );
     const isHit = didBetOptionHit(betOption, r.outcome);
+    const wasBetPlaced = r.betPlaced !== false;
+
     addOutcome(overall, isHit);
+    addOutcome(livePredictions, isHit);
+    if (wasBetPlaced) {
+      addOutcome(placedBets, isHit);
+    }
+
     addOutcome(byBetOption[betOption], isHit);
 
-    // Atualiza estatísticas por cor (Azul, Vermelho, Amarelo)
     if (betOption === 'P') {
       addOutcome(byOption.P, r.outcome === 'P');
     } else if (betOption === 'B') {
@@ -122,7 +151,6 @@ export function computeBacBoStatistics(
     } else if (betOption === 'T') {
       addOutcome(byOption.T, r.outcome === 'T');
     } else if (betOption === 'PT') {
-      // Na dupla Azul + Amarelo: avalia Azul como lado principal e Amarelo quando protegido/coberto
       addOutcome(byOption.P, r.outcome === 'P' || r.outcome === 'T');
       addOutcome(byOption.T, r.outcome === 'T');
     } else if (betOption === 'BT') {
@@ -130,22 +158,25 @@ export function computeBacBoStatistics(
       addOutcome(byOption.T, r.outcome === 'T');
     }
 
-    evaluatedEvents.push({ bet: betOption, hit: isHit });
+    evaluatedLiveEvents.push({ bet: betOption, hit: isHit });
     evalHistory.push({
       roundNumber: r.roundNumber,
       predictedBet: betOption,
       predictedLabel: formatBetOptionShort(betOption),
+      assignedProbPct,
       actualOutcome: r.outcome,
+      actualWinningTotal: r.winningTotal,
       actualLabel: formatOutcomeShort(r.outcome),
       hit: isHit,
       tieCovered: (betOption === 'PT' || betOption === 'BT') && r.outcome === 'T',
+      betPlaced: wasBetPlaced,
       surfStatus,
     });
 
-    if (prefix.length > 0) {
-      const prevOutcome = prefix[prefix.length - 1].outcome;
+    if (i > 0) {
+      const prevOutcome = rounds[i - 1].outcome;
       let runLen = 0;
-      for (let k = prefix.length - 1; k >= 0 && prefix[k].outcome === prevOutcome; k--) {
+      for (let k = i - 1; k >= 0 && rounds[k].outcome === prevOutcome; k--) {
         runLen++;
       }
       if (runLen >= 2) {
@@ -165,10 +196,10 @@ export function computeBacBoStatistics(
     }
   }
 
-  for (const ev of evaluatedEvents.slice(-50)) {
+  for (const ev of evaluatedLiveEvents.slice(-50)) {
     addOutcome(last50, ev.hit);
   }
-  for (const ev of evaluatedEvents.slice(-100)) {
+  for (const ev of evaluatedLiveEvents.slice(-100)) {
     addOutcome(last100, ev.hit);
   }
 
@@ -183,6 +214,11 @@ export function computeBacBoStatistics(
 
   return {
     overall,
+    placedBets,
+    livePredictions,
+    historicalBacktest,
+    importedCount,
+    liveCount,
     last50,
     last100,
     byOption,

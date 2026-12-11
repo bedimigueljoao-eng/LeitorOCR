@@ -59,6 +59,31 @@ export interface BacBoPersistentMemory {
   lastUpdatedAt: string;
 }
 
+export interface DualBetRiskSummary {
+  betOption: 'PT' | 'BT';
+  primaryLabel: string;
+  winProbPct: number;
+  primaryColorProbPct: number;
+  tieCoverProbPct: number;
+  lossProbPct: number;
+  netOnColorWin: number;
+  netOnTieCoverMin: number; // 4x
+  netOnTieCoverMax: number; // 88x
+  netOnLoss: number;
+  expectedValuePct: number;
+  riskSummary: string;
+}
+
+export interface ChessScenarioBranch {
+  action: BacBoBetOption;
+  actionLabel: string;
+  winCoverProbPct: number;
+  expectedValuePct: number;
+  worstCaseImpactPct: number;
+  lookaheadScore: number; // -100..+100
+  note: string;
+}
+
 export interface BacBoRoundRecord {
   id: string;
   roundNumber: number;
@@ -70,6 +95,7 @@ export interface BacBoRoundRecord {
   playerDice: [number, number] | null; // [1..6, 1..6]
   bankerDice: [number, number] | null; // [1..6, 1..6]
   source: 'ocr' | 'manual' | 'import';
+  betPlaced?: boolean; // true = aposta efetivamente realizada pelo utilizador
   predictionBefore?: BacBoPredictionSnapshot | null;
 }
 
@@ -78,7 +104,10 @@ export interface BacBoPredictionSnapshot {
   recommendedBet: BacBoBetOption;
   tieHedgeRecommended: boolean;
   stakeSplitLabel: string;
-  confidencePct: number;
+  confidencePct: number; // Convergência estrutural dos sinais (0..100)
+  realisticProbPct: number; // Probabilidade realista calibrada do desfecho escolhido (%)
+  uncertaintyPct: number; // Margem de incerteza (± p.p.)
+  sampleSufficient: boolean;
   surfStatus: SurfStatus;
   surfSide: 'P' | 'B' | null;
   surfLength: number;
@@ -96,6 +125,7 @@ export interface BacBoPredictionSnapshot {
   confidenceLabel: string;
   galeAdvice?: string;
   flipHandAlert?: string | null;
+  dualBetRisk?: DualBetRiskSummary | null;
 }
 
 export interface BacBoBeadCell {
@@ -257,11 +287,17 @@ export interface StrategyEngineReport {
   recommendedLabel: string;
   tieHedgeActive: boolean;
   stakeSplitLabel: string;
-  confidencePct: number;
+  confidencePct: number; // Índice de convergência estrutural (0..100)
+  realisticProbPct: number; // Probabilidade realista calibrada (%)
+  uncertaintyPct: number; // Margem estatística (± p.p.)
+  sampleSufficient: boolean;
   corteMinimoPct: number;
   blockedReason: string | null;
   flipHandAlert: string | null;
   galeAdvice: string;
+  dualBetRisk: DualBetRiskSummary | null;
+  chessScenarios: ChessScenarioBranch[];
+  numberColorSequenceInsight: string | null;
   marketRegime: MarketRegime;
   marketRegimeLabel: string;
   reasons: string[];
@@ -298,11 +334,36 @@ export interface DynamicModelCandidate {
   beatsBaseline: boolean;
 }
 
+export interface CalibrationBucket {
+  band: string;
+  samples: number;
+  predictedAvgPct: number;
+  actualHitRatePct: number;
+  calibrationGapPct: number; // actual - predicted
+}
+
+export interface ErrorAuditEntry {
+  roundNumber: number;
+  predictedBet: BacBoBetOption;
+  predictedLabel: string;
+  assignedProbPct: number;
+  actualOutcome: BacBoOutcome;
+  actualWinningTotal: number | null;
+  hit: boolean;
+  brierError: number;
+  failureCause: string | null;
+}
+
 export interface LearningReport {
   rolling50HitRatePct: number;
   rolling50Samples: number;
   overallHitRatePct: number;
   overallSamples: number;
+  brierScore: number | null; // menor = melhor calibração (referência aleatória ~0.247)
+  calibrationDampingFactor: number; // 0.60..1.00 — ajusta previsões se houver sobreconfiança
+  calibrationBuckets: CalibrationBucket[];
+  recentAuditLog: ErrorAuditEntry[];
+  topFailureCauses: { cause: string; count: number }[];
   periods: PeriodPerformance[];
   degradingStrategies: string[];
   topValidatedStrategies: string[];
@@ -325,15 +386,23 @@ export interface LastRoundEvaluation {
   roundNumber: number;
   predictedBet: BacBoBetOption;
   predictedLabel: string;
+  assignedProbPct: number;
   actualOutcome: BacBoOutcome;
+  actualWinningTotal: number | null;
   actualLabel: string;
   hit: boolean;
   tieCovered: boolean;
+  betPlaced: boolean;
   surfStatus: SurfStatus;
 }
 
 export interface StatisticsReport {
-  overall: BreakdownStat;
+  overall: BreakdownStat; // Apenas apostas/previsões reais ao vivo (NUNCA mistura histórico importado)
+  placedBets: BreakdownStat; // Apenas jogadas marcadas como aposta efetivamente realizada
+  livePredictions: BreakdownStat; // Todas as previsões feitas ao vivo na sessão
+  historicalBacktest: BreakdownStat; // Simulação separada sobre rodadas históricas importadas
+  importedCount: number;
+  liveCount: number;
   last50: BreakdownStat;
   last100: BreakdownStat;
   byOption: Record<BacBoOutcome, BreakdownStat>;
@@ -357,6 +426,7 @@ export interface ProbabilityBreakdown {
   reference: { player: number; tie: number; banker: number };
   observed: { player: number; tie: number; banker: number };
   modelEstimate: { player: number; tie: number; banker: number };
+  uncertaintyMarginPct: number;
   statisticalConfidence: 'DADOS INSUFICIENTES' | 'BAIXA' | 'MODERADA' | 'ALTA';
   sampleQualityNote: string;
 }
@@ -373,6 +443,7 @@ export interface BacBoEngineAnalysis {
   statistics: StatisticsReport;
   probabilities: ProbabilityBreakdown;
   currentSnapshot: BacBoPredictionSnapshot;
+  analysisDurationMs: number;
 }
 
 export interface BacBoTestCaseResult {

@@ -1,12 +1,19 @@
 import { makeNumberColorKey } from './bacboDatabase';
-import { BEAD_PLATE_ROWS, formatBetOptionLabel } from './bacboHistory';
+import { BEAD_PLATE_ROWS, didBetOptionHit, formatBetOptionLabel } from './bacboHistory';
 import { analyzeStreaks } from './streakEngine';
+import {
+  THEORETICAL_BANKER_RATE_PCT,
+  THEORETICAL_PLAYER_RATE_PCT,
+  THEORETICAL_TIE_RATE_PCT,
+} from './tieAnalyzer';
 import {
   BacBoBetOption,
   BacBoOutcome,
   BacBoPersistentMemory,
   BacBoRoundRecord,
   BacBoSuggestion,
+  ChessScenarioBranch,
+  DualBetRiskSummary,
   MarketRegime,
   StrategyEngineReport,
   StrategyPerformance,
@@ -695,6 +702,86 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
     },
   },
   {
+    id: 'number_color_sequences',
+    name: 'Sequências [Número, Cor] 2–12',
+    description:
+      'Analisa transições exatas como "8 Azul → 7 Vermelho", força numérica recente e faixas (Alta 9–12 / Baixa 2–5).',
+    activationConditions: 'Transição [Número, Cor] com suporte histórico >= 3 ou desvio numérico >= 56%.',
+    evaluate: (rounds, context) => {
+      const id = 'number_color_sequences';
+      const name = 'Sequências [Número, Cor] 2–12';
+      if (rounds.length < 4) {
+        return makeInactive(id, name, 'Mínimo 4 rodadas para sequências numéricas', 'Sequências 2–12');
+      }
+      const last = rounds[rounds.length - 1];
+      if (last.winningTotal === null) {
+        return makeInactive(id, name, 'Última rodada sem número 2–12 registado', 'Sequências 2–12');
+      }
+
+      let pC = 0;
+      let bC = 0;
+      let tC = 0;
+      for (let i = 0; i < rounds.length - 1; i++) {
+        if (rounds[i].winningTotal === last.winningTotal && rounds[i].outcome === last.outcome) {
+          const nxt = rounds[i + 1].outcome;
+          if (nxt === 'P') pC++;
+          else if (nxt === 'B') bC++;
+          else tC++;
+        }
+      }
+      const memTrans =
+        context?.persistentMemory?.numberColorTransitions?.[
+          makeNumberColorKey(last.winningTotal, last.outcome)
+        ];
+      if (memTrans) {
+        pC += memTrans.P ?? 0;
+        bC += memTrans.B ?? 0;
+        tC += memTrans.T ?? 0;
+      }
+
+      const pbTot = pC + bC;
+      if (pbTot >= 3) {
+        const pRate = (pC + 2) / (pbTot + 4);
+        const bRate = (bC + 2) / (pbTot + 4);
+        const best = Math.max(pRate, bRate);
+        if (best >= 0.56) {
+          const pick: BacBoOutcome = pRate > bRate ? 'P' : 'B';
+          return {
+            strategyId: id,
+            strategyName: name,
+            active: true,
+            suggestion: pick,
+            reason: `Sequência [${last.winningTotal} ${sideNamePt(last.outcome)}] seguiu ${sideNamePt(pick)} em ${Math.max(pC, bC)}/${pbTot}${tC > 0 ? ` (+${tC} empates)` : ''}`,
+            patternTag: 'Sequências 2–12',
+            confidenceScore: clamp(best, 0.56, 0.72),
+          };
+        }
+      }
+
+      // Tendência entre números baixos/altos nos últimos 6 resultados com número
+      const withNums = rounds.filter((r) => r.winningTotal !== null).slice(-6);
+      if (withNums.length >= 4 && last.outcome !== 'T') {
+        const prev = rounds[rounds.length - 2];
+        if (prev?.winningTotal !== null && prev.outcome !== 'T' && prev.outcome !== last.outcome) {
+          const avgNum = withNums.reduce((acc, r) => acc + (r.winningTotal ?? 7), 0) / withNums.length;
+          if (last.winningTotal <= 5 && prev.winningTotal >= 8) {
+            return {
+              strategyId: id,
+              strategyName: name,
+              active: true,
+              suggestion: last.outcome,
+              reason: `Queda numérica (${prev.winningTotal} ${sideNamePt(prev.outcome)} → ${last.winningTotal} ${sideNamePt(last.outcome)}, média ${avgNum.toFixed(1)}) favorece ${sideNamePt(last.outcome)}`,
+              patternTag: 'Sequências 2–12',
+              confidenceScore: 0.57,
+            };
+          }
+        }
+      }
+
+      return makeInactive(id, name, 'Sem transição [Número, Cor] dominante', 'Sequências 2–12');
+    },
+  },
+  {
     id: 'repetition_2_1',
     name: 'Padrões de Repetição (2-1 e 2-2)',
     description:
@@ -1026,8 +1113,12 @@ export const BACBO_STRATEGIES: StrategyDefinition[] = [
 export interface ConsensusOptions {
   corteMinimoPct?: number;
   maxGale?: 0 | 1 | 2;
+  tieProtectionPct?: number;
   persistentMemory?: BacBoPersistentMemory | null;
   previousSuggestedSide?: BacBoSuggestion | null;
+  calibrationDampingFactor?: number;
+  validatedOosSample?: number;
+  validatedOosHitRatePct?: number;
 }
 
 export interface ConsensusEvaluation {
@@ -1038,10 +1129,16 @@ export interface ConsensusEvaluation {
   tieHedgeActive: boolean;
   stakeSplitLabel: string;
   confidencePct: number;
+  realisticProbPct: number;
+  uncertaintyPct: number;
+  sampleSufficient: boolean;
   corteMinimoPct: number;
   blockedReason: string | null;
   flipHandAlert: string | null;
   galeAdvice: string;
+  dualBetRisk: DualBetRiskSummary | null;
+  chessScenarios: ChessScenarioBranch[];
+  numberColorSequenceInsight: string | null;
   marketRegime: MarketRegime;
   marketRegimeLabel: string;
   reasons: string[];
@@ -1051,6 +1148,181 @@ export interface ConsensusEvaluation {
   statusLabel: StrategyEngineReport['statusLabel'];
 }
 
+function buildNumberColorSequenceInsight(
+  rounds: BacBoRoundRecord[],
+  persistentMemory?: BacBoPersistentMemory | null
+): string | null {
+  const recentNums = rounds.filter((r) => r.winningTotal !== null).slice(-4);
+  if (recentNums.length === 0) return null;
+
+  const seqText = recentNums
+    .map((r) => `${r.winningTotal} ${sideNamePt(r.outcome)}`)
+    .join(' → ');
+  const last = recentNums[recentNums.length - 1];
+
+  let pNext = 0;
+  let bNext = 0;
+  let tNext = 0;
+  for (let i = 0; i < rounds.length - 1; i++) {
+    if (rounds[i].winningTotal === last.winningTotal && rounds[i].outcome === last.outcome) {
+      if (rounds[i + 1].outcome === 'P') pNext++;
+      else if (rounds[i + 1].outcome === 'B') bNext++;
+      else tNext++;
+    }
+  }
+  const mem =
+    last.winningTotal !== null
+      ? persistentMemory?.numberColorTransitions?.[
+          makeNumberColorKey(last.winningTotal, last.outcome)
+        ]
+      : undefined;
+  if (mem) {
+    pNext += mem.P ?? 0;
+    bNext += mem.B ?? 0;
+    tNext += mem.T ?? 0;
+  }
+
+  const totalNext = pNext + bNext + tNext;
+  const histNote =
+    totalNext >= 3
+      ? ` · Pós [${last.winningTotal} ${sideNamePt(last.outcome)}]: Az ${pNext} / Vm ${bNext} / Am ${tNext}`
+      : '';
+  return `Sequência [Núm, Cor]: ${seqText}${histNote}`;
+}
+
+function buildDualBetRiskSummary(
+  side: 'P' | 'B',
+  pSidePct: number,
+  pTiePct: number,
+  tieProtectionPct: number
+): DualBetRiskSummary {
+  const betOption: 'PT' | 'BT' = side === 'P' ? 'PT' : 'BT';
+  const tiePct = clamp(tieProtectionPct > 0 ? tieProtectionPct : 10, 5, 30);
+  const winProbPct = Number(clamp(pSidePct + pTiePct, 45, 78).toFixed(1));
+  const lossProbPct = Number(Math.max(0, 100 - winProbPct).toFixed(1));
+
+  // Base 100 unidades na cor principal + tiePct unidades no Empate
+  const netOnColorWin = Number((100 - tiePct).toFixed(1));
+  // Empate devolve 90% da cor (-10 unidades) + multiplica stake do Empate (4x a 88x)
+  const netOnTieCoverMin = Number((-10 + tiePct * 4).toFixed(1));
+  const netOnTieCoverMax = Number((-10 + tiePct * 88).toFixed(1));
+  const netOnLoss = Number((-(100 + tiePct)).toFixed(1));
+
+  // Média ponderada teórica do multiplicador do empate (~5.6x considerando frequência 2d6)
+  const expectedTieReturn = -10 + tiePct * 5.6;
+  const evUnits =
+    (pSidePct / 100) * netOnColorWin +
+    (pTiePct / 100) * expectedTieReturn +
+    (lossProbPct / 100) * netOnLoss;
+  const expectedValuePct = Number(((evUnits / (100 + tiePct)) * 100).toFixed(2));
+
+  return {
+    betOption,
+    primaryLabel: side === 'P' ? 'Azul + Amarelo' : 'Vermelho + Amarelo',
+    winProbPct,
+    primaryColorProbPct: Number(pSidePct.toFixed(1)),
+    tieCoverProbPct: Number(pTiePct.toFixed(1)),
+    lossProbPct,
+    netOnColorWin,
+    netOnTieCoverMin,
+    netOnTieCoverMax,
+    netOnLoss,
+    expectedValuePct,
+    riskSummary: `Cobre ${winProbPct.toFixed(1)}% (${pSidePct.toFixed(1)}% cor + ${pTiePct.toFixed(1)}% empate). Se der Empate, devolve 90% da cor + ${tiePct}% × (4× a 88×) = +${netOnTieCoverMin.toFixed(0)}% a +${netOnTieCoverMax.toFixed(0)}% da stake.`,
+  };
+}
+
+function evaluateChessScenarios(
+  pSide: { P: number; B: number; T: number },
+  surfLength: number,
+  surfSide: 'P' | 'B' | null,
+  blockedBySixRule: boolean,
+  tiePaused: boolean,
+  tiePressure: number,
+  tieProtectionPct: number,
+  scoreDiffPB: number,
+  topPB: 'P' | 'B'
+): ChessScenarioBranch[] {
+  const pP = pSide.P / 100;
+  const pB = pSide.B / 100;
+  const pT = pSide.T / 100;
+  const tieRatio = clamp(tieProtectionPct > 0 ? tieProtectionPct : 10, 5, 30) / 100;
+
+  const branches: ChessScenarioBranch[] = [];
+
+  if (!blockedBySixRule) {
+    for (const side of ['P', 'B'] as const) {
+      const pWin = side === 'P' ? pP : pB;
+      const pLose = side === 'P' ? pB : pP;
+      const evSingle = (pWin * 1.0 + pT * -0.1 + pLose * -1.0) * 100;
+      const trapPenalty =
+        surfSide === side && surfLength >= 5 ? -18 : surfSide && surfSide !== side && surfLength >= 3 ? -8 : 0;
+      const edgeBonus = side === topPB ? Math.min(10, scoreDiffPB * 6) : -Math.min(8, scoreDiffPB * 5);
+      const lookahead = Number(
+        clamp(evSingle * 1.8 + (pWin - 0.4437) * 180 + trapPenalty + edgeBonus - (tiePaused ? 12 : 0), -40, 40).toFixed(1)
+      );
+      branches.push({
+        action: side,
+        actionLabel: formatBetOptionLabel(side),
+        winCoverProbPct: Number((pWin * 100).toFixed(1)),
+        expectedValuePct: Number(evSingle.toFixed(2)),
+        worstCaseImpactPct: -100,
+        lookaheadScore: lookahead,
+        note: `Vitória ${sideNamePt(side)} (${(pWin * 100).toFixed(1)}%) · Risco Empate perde 10% · Cor oposta -100%`,
+      });
+
+      const dualAction: 'PT' | 'BT' = side === 'P' ? 'PT' : 'BT';
+      const evDual =
+        ((pWin * (1 - tieRatio) + pT * (-0.1 + tieRatio * 5.6) + pLose * -(1 + tieRatio)) / (1 + tieRatio)) * 100;
+      const dualBonus =
+        tiePressure >= 0.24 ? 10 : pT >= 0.115 ? 7 : 3;
+      const dualLookahead = Number(
+        clamp(
+          evDual * 1.8 + ((pWin + pT) - 0.5563) * 150 + trapPenalty + edgeBonus + dualBonus - (tiePaused ? 10 : 0),
+          -40,
+          45
+        ).toFixed(1)
+      );
+      branches.push({
+        action: dualAction,
+        actionLabel: formatBetOptionLabel(dualAction),
+        winCoverProbPct: Number(((pWin + pT) * 100).toFixed(1)),
+        expectedValuePct: Number(evDual.toFixed(2)),
+        worstCaseImpactPct: Number((-(1 + tieRatio) * 100).toFixed(0)),
+        lookaheadScore: dualLookahead,
+        note: `Cobre ${sideNamePt(side)} + Empate (${((pWin + pT) * 100).toFixed(1)}%) · Escudo de empate 4×–88×`,
+      });
+    }
+  }
+
+  const evTie = (pT * 5.6 - (1 - pT) * 1.0) * 100;
+  branches.push({
+    action: 'T',
+    actionLabel: formatBetOptionLabel('T'),
+    winCoverProbPct: Number((pT * 100).toFixed(1)),
+    expectedValuePct: Number(evTie.toFixed(2)),
+    worstCaseImpactPct: -100,
+    lookaheadScore: Number(clamp(evTie * 0.4 + (pT - 0.1127) * 260 - 6, -45, 25).toFixed(1)),
+    note: `Empate Seco (${(pT * 100).toFixed(1)}% real): alta variância, paga 4× a 88×`,
+  });
+
+  branches.push({
+    action: 'NONE',
+    actionLabel: 'AGUARDAR (PROTEGER BANCA)',
+    winCoverProbPct: 0,
+    expectedValuePct: 0,
+    worstCaseImpactPct: 0,
+    lookaheadScore: blockedBySixRule ? 35 : tiePaused ? 16 : 0,
+    note: blockedBySixRule
+      ? 'Bloqueio Surf 6+ ativo: melhor jogada é não entrar.'
+      : tiePaused
+      ? 'Pausa pós-Empate: aguardar confirmação do fluxo.'
+      : 'Risco zero — preserva banca até cenário com vantagem clara.',
+  });
+
+  return branches.sort((a, b) => b.lookaheadScore - a.lookaheadScore);
+}
+
 export function evaluateCurrentConsensus(
   rounds: BacBoRoundRecord[],
   strategyWeights?: Map<string, number>,
@@ -1058,6 +1330,8 @@ export function evaluateCurrentConsensus(
 ): ConsensusEvaluation {
   const corteMinimoPct = options?.corteMinimoPct ?? 58;
   const maxGale = options?.maxGale ?? 1;
+  const tieProtectionPct = options?.tieProtectionPct ?? 10;
+  const damping = clamp(options?.calibrationDampingFactor ?? 1.0, 0.55, 1.0);
   const galeAdvice =
     maxGale === 0 ? 'Tiro Seco (G0)' : maxGale === 1 ? 'Tiro Seco (G0) · Máx G1' : 'G0 · Máx G1/G2';
 
@@ -1068,8 +1342,28 @@ export function evaluateCurrentConsensus(
   const regimeInfo = detectMarketRegime(rounds);
   const tieInfo = computeTiePressure(rounds);
   const surf = analyzeStreaks(rounds).surf;
+  const seqInsight = buildNumberColorSequenceInsight(rounds, options?.persistentMemory);
 
-  if (rounds.length < 3) {
+  const n = rounds.length;
+  const sampleSufficient = n >= 12;
+  const uncertaintyPct = Math.round(
+    clamp(1.96 * Math.sqrt(0.25 / Math.max(4, n)) * 100, 3, 24)
+  );
+
+  // Probabilidades realistas ancoradas no baseline exato 2d6 vs 2d6 (44.37% / 44.37% / 11.27%)
+  const priorK = 48;
+  const pObsCount = rounds.filter((r) => r.outcome === 'P').length;
+  const bObsCount = rounds.filter((r) => r.outcome === 'B').length;
+  const tObsCount = rounds.filter((r) => r.outcome === 'T').length;
+
+  let baseP =
+    (((THEORETICAL_PLAYER_RATE_PCT / 100) * priorK + pObsCount) / (priorK + n)) * 100;
+  let baseB =
+    (((THEORETICAL_BANKER_RATE_PCT / 100) * priorK + bObsCount) / (priorK + n)) * 100;
+  let baseT =
+    (((THEORETICAL_TIE_RATE_PCT / 100) * priorK + tObsCount) / (priorK + n)) * 100;
+
+  if (n < 3) {
     return {
       signals,
       finalSuggestion: 'NONE',
@@ -1078,41 +1372,33 @@ export function evaluateCurrentConsensus(
       tieHedgeActive: false,
       stakeSplitLabel: 'Aguardar',
       confidencePct: 0,
+      realisticProbPct: 0,
+      uncertaintyPct,
+      sampleSufficient: false,
       corteMinimoPct,
       blockedReason: null,
       flipHandAlert: null,
       galeAdvice,
+      dualBetRisk: null,
+      chessScenarios: evaluateChessScenarios(
+        { P: THEORETICAL_PLAYER_RATE_PCT, B: THEORETICAL_BANKER_RATE_PCT, T: THEORETICAL_TIE_RATE_PCT },
+        0,
+        null,
+        false,
+        false,
+        0,
+        tieProtectionPct,
+        0,
+        'P'
+      ),
+      numberColorSequenceInsight: seqInsight,
       marketRegime: regimeInfo.regime,
       marketRegimeLabel: regimeInfo.label,
-      reasons: [`Amostra inicial (${rounds.length}/3 jogadas mínimas para leitura).`],
+      reasons: [`Amostra insuficiente (${n}/3 jogadas mínimas · mínimo 12 para confiança estatística).`],
       activeCount: 0,
       agreeingCount: 0,
       agreeingNames: [],
       statusLabel: 'DADOS INSUFICIENTES',
-    };
-  }
-
-  // Regra estrita de Surf: a partir da 6ª casa da mesma cor, proibido apostar a favor ou contra
-  if (surf.blockedBySixRule) {
-    return {
-      signals,
-      finalSuggestion: 'NONE',
-      recommendedBet: 'NONE',
-      recommendedLabel: 'BLOQUEADO (SURF 6+)',
-      tieHedgeActive: false,
-      stakeSplitLabel: 'Entrada proibida',
-      confidencePct: 0,
-      corteMinimoPct,
-      blockedReason: surf.summary,
-      flipHandAlert: null,
-      galeAdvice,
-      marketRegime: regimeInfo.regime,
-      marketRegimeLabel: regimeInfo.label,
-      reasons: [surf.summary],
-      activeCount: 0,
-      agreeingCount: 0,
-      agreeingNames: [],
-      statusLabel: 'BLOQUEADO (SURF 6+)',
     };
   }
 
@@ -1126,14 +1412,14 @@ export function evaluateCurrentConsensus(
     let w = strategyWeights?.get(sig.strategyId) ?? 1.0;
 
     if (regimeInfo.regime === 'SURF_TENDENCIA' && sig.strategyId === 'surf_mesma_cor') {
-      w *= 1.35;
+      w *= 1.3;
     } else if (regimeInfo.regime === 'ALTERNANCIA' && sig.strategyId === 'alternation_pingpong') {
-      w *= 1.25;
+      w *= 1.2;
     } else if (
       regimeInfo.regime === 'BLOCOS_REPETICAO' &&
       (sig.strategyId === 'sniper_2x2x2' || sig.strategyId === 'repetition_2_1')
     ) {
-      w *= 1.25;
+      w *= 1.2;
     }
 
     weightedScores[sig.suggestion] += sig.confidenceScore * w;
@@ -1146,20 +1432,106 @@ export function evaluateCurrentConsensus(
   const topPB = rankedPB[0];
   const otherPB = rankedPB[1];
   const scoreDiffPB = weightedScores[topPB] - weightedScores[otherPB];
-  const earlyLabel: StrategyEngineReport['statusLabel'] =
-    rounds.length < 8 ? 'DADOS INSUFICIENTES' : 'PADRÃO IDENTIFICADO';
+
+  // Ajuste realista pequeno e limitado (nunca inflado artificialmente) com amortecimento por erro histórico
+  const pbShift = clamp(scoreDiffPB * 2.2 * damping, 0, n >= 30 ? 7.5 : n >= 12 ? 4.5 : 2.0);
+  if (topPB === 'P') {
+    baseP += pbShift;
+    baseB -= pbShift * 0.9;
+    baseT -= pbShift * 0.1;
+  } else if (scoreDiffPB > 0.1) {
+    baseB += pbShift;
+    baseP -= pbShift * 0.9;
+    baseT -= pbShift * 0.1;
+  }
+  const tieShift = clamp((tieInfo.pressure - 0.25) * 7.5 * damping, -1.5, 5.5);
+  baseT = clamp(baseT + tieShift, 7.5, 22.0);
+  const pbNorm = 100 - baseT;
+  const pbRawSum = baseP + baseB;
+  baseP = (baseP / Math.max(1, pbRawSum)) * pbNorm;
+  baseB = (baseB / Math.max(1, pbRawSum)) * pbNorm;
+
+  const scenarios = evaluateChessScenarios(
+    { P: baseP, B: baseB, T: baseT },
+    surf.length,
+    surf.side,
+    surf.blockedBySixRule,
+    surf.tiePaused,
+    tieInfo.pressure,
+    tieProtectionPct,
+    scoreDiffPB,
+    topPB
+  );
+
+  // Regra estrita de Surf: a partir da 6ª casa da mesma cor, proibido apostar a favor ou contra
+  if (surf.blockedBySixRule) {
+    return {
+      signals,
+      finalSuggestion: 'NONE',
+      recommendedBet: 'NONE',
+      recommendedLabel: 'BLOQUEADO (SURF 6+)',
+      tieHedgeActive: false,
+      stakeSplitLabel: 'Entrada proibida',
+      confidencePct: 0,
+      realisticProbPct: 0,
+      uncertaintyPct,
+      sampleSufficient,
+      corteMinimoPct,
+      blockedReason: surf.summary,
+      flipHandAlert: null,
+      galeAdvice,
+      dualBetRisk: null,
+      chessScenarios: scenarios,
+      numberColorSequenceInsight: seqInsight,
+      marketRegime: regimeInfo.regime,
+      marketRegimeLabel: regimeInfo.label,
+      reasons: [surf.summary],
+      activeCount: 0,
+      agreeingCount: 0,
+      agreeingNames: [],
+      statusLabel: 'BLOQUEADO (SURF 6+)',
+    };
+  }
+
+  const earlyLabel: StrategyEngineReport['statusLabel'] = !sampleSufficient
+    ? 'DADOS INSUFICIENTES'
+    : 'PADRÃO IDENTIFICADO';
+
+  // Permite >= 70% apenas quando sustentado por amostra longa e validação fora da amostra >= 68%
+  const strongValidatedOos =
+    n >= 30 &&
+    (options?.validatedOosSample ?? 0) >= 12 &&
+    (options?.validatedOosHitRatePct ?? 0) >= 68;
+
+  const computeHonestProbPct = (bet: BacBoBetOption): number => {
+    if (bet === 'NONE') return 0;
+    if (bet === 'T') return Number(clamp(baseT, 8, 22).toFixed(1));
+    if (bet === 'P') {
+      const cap = strongValidatedOos ? 72 : n >= 12 ? 59 : 48.5;
+      return Number(clamp(baseP, 38, cap).toFixed(1));
+    }
+    if (bet === 'B') {
+      const cap = strongValidatedOos ? 72 : n >= 12 ? 59 : 48.5;
+      return Number(clamp(baseB, 38, cap).toFixed(1));
+    }
+    if (bet === 'PT') {
+      const cap = strongValidatedOos ? 74 : n >= 12 ? 66 : 59.5;
+      return Number(clamp(baseP + baseT, 48, cap).toFixed(1));
+    }
+    const cap = strongValidatedOos ? 74 : n >= 12 ? 66 : 59.5;
+    return Number(clamp(baseB + baseT, 48, cap).toFixed(1));
+  };
 
   const finalizeRecommendation = (
     primary: BacBoSuggestion,
     reasons: string[],
     winners: StrategySignal[],
-    rawConf: number,
+    rawConvergence: number,
     statusLabel: StrategyEngineReport['statusLabel'],
     blockedReason: string | null = null
   ): ConsensusEvaluation => {
-    const roundedConf = Math.round(clamp(rawConf, 0, 92));
+    const roundedConf = Math.round(clamp(rawConvergence, 0, 88));
 
-    // Regra de Pausa por Empate no Surf: se Surf pausado por Empate e confiança não é excepcional (< 76%), aguardar 1 jogada
     if (primary !== 'NONE' && primary !== 'T' && surf.tiePaused && roundedConf < 76) {
       return {
         signals,
@@ -1169,10 +1541,16 @@ export function evaluateCurrentConsensus(
         tieHedgeActive: false,
         stakeSplitLabel: 'Pausar 1 jogada (Empate no Surf)',
         confidencePct: Math.min(roundedConf, corteMinimoPct - 2),
+        realisticProbPct: 0,
+        uncertaintyPct,
+        sampleSufficient,
         corteMinimoPct,
         blockedReason: surf.summary,
         flipHandAlert: null,
         galeAdvice,
+        dualBetRisk: null,
+        chessScenarios: scenarios,
+        numberColorSequenceInsight: seqInsight,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
         reasons: [surf.summary, ...reasons],
@@ -1183,9 +1561,8 @@ export function evaluateCurrentConsensus(
       };
     }
 
-    // Filtro de Corte Mínimo (ex: >= 58%)
     if (primary !== 'NONE' && roundedConf < corteMinimoPct) {
-      const cutMsg = `Convergência de ${roundedConf}% abaixo do corte mínimo de ${corteMinimoPct}%. Aguardar sinal mais forte.`;
+      const cutMsg = `Convergência estrutural de ${roundedConf}% abaixo do corte mínimo de ${corteMinimoPct}%. Aguardar sinal mais claro.`;
       return {
         signals,
         finalSuggestion: 'NONE',
@@ -1194,10 +1571,16 @@ export function evaluateCurrentConsensus(
         tieHedgeActive: false,
         stakeSplitLabel: `Abaixo de ${corteMinimoPct}%`,
         confidencePct: roundedConf,
+        realisticProbPct: 0,
+        uncertaintyPct,
+        sampleSufficient,
         corteMinimoPct,
         blockedReason: cutMsg,
         flipHandAlert: null,
         galeAdvice,
+        dualBetRisk: null,
+        chessScenarios: scenarios,
+        numberColorSequenceInsight: seqInsight,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
         reasons: [cutMsg, ...reasons],
@@ -1216,11 +1599,17 @@ export function evaluateCurrentConsensus(
         recommendedLabel: formatBetOptionLabel('NONE'),
         tieHedgeActive: false,
         stakeSplitLabel: 'Aguardar melhor leitura',
-        confidencePct: Math.round(clamp(rawConf, 0, Math.max(48, corteMinimoPct - 1))),
+        confidencePct: Math.round(clamp(rawConvergence, 0, Math.max(48, corteMinimoPct - 1))),
+        realisticProbPct: 0,
+        uncertaintyPct,
+        sampleSufficient,
         corteMinimoPct,
         blockedReason,
         flipHandAlert: null,
         galeAdvice,
+        dualBetRisk: null,
+        chessScenarios: scenarios,
+        numberColorSequenceInsight: seqInsight,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
         reasons,
@@ -1231,7 +1620,6 @@ export function evaluateCurrentConsensus(
       };
     }
 
-    // Deteção de Inversão ("Virar a Mão")
     let flipHandAlert: string | null = null;
     if (
       options?.previousSuggestedSide &&
@@ -1239,25 +1627,35 @@ export function evaluateCurrentConsensus(
       (primary === 'P' || primary === 'B') &&
       options.previousSuggestedSide !== primary
     ) {
-      flipHandAlert = `Virar a mão: leitura inverteu de ${sideNamePt(options.previousSuggestedSide)} para ${sideNamePt(primary)} (${roundedConf}%)`;
+      flipHandAlert = `Virar a mão: leitura inverteu de ${sideNamePt(options.previousSuggestedSide)} para ${sideNamePt(primary)} (convergência ${roundedConf}%)`;
     }
 
     if (primary === 'T') {
+      const honestTieProb = computeHonestProbPct('T');
       return {
         signals,
         finalSuggestion: 'T',
         recommendedBet: 'T',
         recommendedLabel: formatBetOptionLabel('T'),
         tieHedgeActive: false,
-        stakeSplitLabel: '100% Amarelo (Empate Seco)',
-        confidencePct: Math.round(clamp(rawConf, corteMinimoPct, 78)),
+        stakeSplitLabel: 'Entrada Seca no Amarelo (Empate)',
+        confidencePct: Math.round(clamp(rawConvergence, corteMinimoPct, 76)),
+        realisticProbPct: honestTieProb,
+        uncertaintyPct,
+        sampleSufficient,
         corteMinimoPct,
         blockedReason: null,
         flipHandAlert,
         galeAdvice,
+        dualBetRisk: null,
+        chessScenarios: scenarios,
+        numberColorSequenceInsight: seqInsight,
         marketRegime: regimeInfo.regime,
         marketRegimeLabel: regimeInfo.label,
-        reasons,
+        reasons: [
+          ...reasons,
+          `Probabilidade realista de Empate: ${honestTieProb.toFixed(1)}% ± ${uncertaintyPct}% (alta variância, multiplicador 4× a 88×).`,
+        ],
         activeCount: activeSignals.length,
         agreeingCount: winners.length,
         agreeingNames: winners.map((w) => w.strategyName),
@@ -1265,22 +1663,52 @@ export function evaluateCurrentConsensus(
       };
     }
 
-    // Proteção de 10% no Empate / Aposta Dupla quando pressão ou números opostos sinalizam Empate
+    // Recuperação e Aperfeiçoamento das Apostas Duplas (PT / BT):
+    // Ativa quando há pressão de empate (>= 0.24), >= 8 jogadas sem empate, números opostos iguais,
+    // ou quando o modelo de cenários indica que a cobertura dupla eleva a taxa de acerto com EV superior.
     const hasOppositeColorNumberAlert = winners.some(
       (w) => w.strategyId === 'opposite_color_equal_numbers'
     );
-    const shouldHedgeTie =
-      tieInfo.pressure >= 0.44 || votes.T.length > 0 || hasOppositeColorNumberAlert;
-    const recommendedBet: BacBoBetOption = shouldHedgeTie
-      ? primary === 'P'
-        ? 'PT'
-        : 'BT'
-      : primary;
+    const singleProb = primary === 'P' ? baseP : baseB;
+    const dualBetCandidate: 'PT' | 'BT' = primary === 'P' ? 'PT' : 'BT';
+    const singleBranch = scenarios.find((b) => b.action === primary);
+    const dualBranch = scenarios.find((b) => b.action === dualBetCandidate);
+    const chessPrefersDual = Boolean(
+      dualBranch && singleBranch && dualBranch.lookaheadScore >= singleBranch.lookaheadScore
+    );
 
-    const finalReasons =
-      shouldHedgeTie && tieInfo.reason
-        ? [...reasons, `Proteção 10% no Empate ativa: ${tieInfo.reason}`]
-        : reasons;
+    const shouldHedgeTie =
+      tieInfo.pressure >= 0.24 ||
+      tieInfo.roundsSinceLastTie >= 8 ||
+      tieInfo.tiesLast10 >= 1 ||
+      votes.T.length > 0 ||
+      hasOppositeColorNumberAlert ||
+      (chessPrefersDual && singleProb < 51.5);
+
+    const recommendedBet: BacBoBetOption = shouldHedgeTie ? dualBetCandidate : primary;
+    const realisticProbPct = computeHonestProbPct(recommendedBet);
+    const dualBetRisk = shouldHedgeTie
+      ? buildDualBetRiskSummary(
+          primary,
+          primary === 'P' ? baseP : baseB,
+          baseT,
+          tieProtectionPct
+        )
+      : null;
+
+    const finalReasons = [...reasons];
+    if (!sampleSufficient) {
+      finalReasons.push(
+        `Aviso estatístico: apenas ${n} jogadas na mesa (mínimo 12 para leitura estável); probabilidade ancorada no padrão teórico dos dados.`
+      );
+    }
+    if (shouldHedgeTie && dualBetRisk) {
+      finalReasons.push(
+        `Aposta Dupla recomendada (${dualBetRisk.primaryLabel}): probabilidade combinada realista ${realisticProbPct.toFixed(1)}% (±${uncertaintyPct}%). ${
+          tieInfo.reason ? `Gatilho Empate: ${tieInfo.reason}.` : 'Protege 90% da cor + 4× a 88× em caso de Empate.'
+        }`
+      );
+    }
 
     return {
       signals,
@@ -1289,13 +1717,19 @@ export function evaluateCurrentConsensus(
       recommendedLabel: formatBetOptionLabel(recommendedBet),
       tieHedgeActive: shouldHedgeTie,
       stakeSplitLabel: shouldHedgeTie
-        ? `Cor ${sideNamePt(primary)} + 10% Empate`
-        : `100% ${sideNamePt(primary)} (ou +10% proteção Empate)`,
-      confidencePct: Math.round(clamp(rawConf, corteMinimoPct, 92)),
+        ? `Dupla: Cor ${sideNamePt(primary)} + ${tieProtectionPct}% Empate`
+        : `Cor ${sideNamePt(primary)} (${realisticProbPct.toFixed(1)}% est.)`,
+      confidencePct: roundedConf,
+      realisticProbPct,
+      uncertaintyPct,
+      sampleSufficient,
       corteMinimoPct,
       blockedReason: null,
       flipHandAlert,
       galeAdvice,
+      dualBetRisk,
+      chessScenarios: scenarios,
+      numberColorSequenceInsight: seqInsight,
       marketRegime: regimeInfo.regime,
       marketRegimeLabel: regimeInfo.label,
       reasons: finalReasons,
@@ -1312,7 +1746,7 @@ export function evaluateCurrentConsensus(
       'T',
       votes.T.map((w) => w.reason),
       votes.T,
-      58 + tieInfo.pressure * 18,
+      58 + tieInfo.pressure * 16,
       earlyLabel
     );
   }
@@ -1322,13 +1756,13 @@ export function evaluateCurrentConsensus(
     const winners = votes[topPB];
     const avgSigConf =
       winners.reduce((acc, s) => acc + s.confidenceScore, 0) / Math.max(1, winners.length);
-    const confPct =
-      avgSigConf * 76 + Math.min(18, scoreDiffPB * 13) + Math.min(10, winners.length * 2.5);
+    const convergence =
+      avgSigConf * 74 + Math.min(16, scoreDiffPB * 11) + Math.min(8, winners.length * 2.2);
     return finalizeRecommendation(
       topPB,
       winners.slice(0, 4).map((w) => w.reason),
       winners,
-      confPct,
+      convergence,
       earlyLabel
     );
   }
@@ -1390,7 +1824,8 @@ export function evaluateCurrentConsensus(
 
 export interface StrategyEngineDetailedResult {
   report: StrategyEngineReport;
-  roundEvaluations: ConsensusEvaluation[];
+  roundEvaluations: (ConsensusEvaluation | undefined)[];
+  calibrationDampingFactor: number;
 }
 
 export function runStrategyEngine(
@@ -1421,7 +1856,6 @@ export function runStrategyEngineDetailed(
   for (const s of BACBO_STRATEGIES) {
     const memHist = options?.persistentMemory?.strategyHistory?.[s.id];
     const priorTotal = (memHist?.hits ?? 0) + (memHist?.misses ?? 0);
-    // Normaliza prioridade acumulada entre sessões para no máximo 12 amostras equivalentes
     const scale = priorTotal > 12 ? 12 / priorTotal : 1;
     const priorHits = (memHist?.hits ?? 0) * scale;
     const priorMisses = (memHist?.misses ?? 0) * scale;
@@ -1439,6 +1873,31 @@ export function runStrategyEngineDetailed(
     });
   }
 
+  // Fator dinâmico de calibração aprendido dos erros reais anteriores (evita sobreconfiança)
+  let predSum = 0;
+  let actualHitSum = 0;
+  let liveEvalCnt = 0;
+  for (const r of rounds) {
+    if (r.source !== 'import' && r.predictionBefore) {
+      const b = r.predictionBefore.recommendedBet ?? r.predictionBefore.suggestion ?? 'NONE';
+      if (b !== 'NONE') {
+        const p =
+          (r.predictionBefore.realisticProbPct ?? r.predictionBefore.confidencePct ?? 50) / 100;
+        const hit = didBetOptionHit(b, r.outcome) ? 1 : 0;
+        predSum += p;
+        actualHitSum += hit;
+        liveEvalCnt++;
+      }
+    }
+  }
+  let calibrationDampingFactor = 1.0;
+  if (liveEvalCnt >= 5) {
+    const gap = predSum / liveEvalCnt - actualHitSum / liveEvalCnt;
+    if (gap > 0.04) {
+      calibrationDampingFactor = Number(clamp(1.0 - gap * 1.4, 0.55, 1.0).toFixed(2));
+    }
+  }
+
   const currentWeights = () => {
     const map = new Map<string, number>();
     for (const [id, entry] of perfMap.entries()) {
@@ -1447,22 +1906,27 @@ export function runStrategyEngineDetailed(
     return map;
   };
 
-  const roundEvaluations: ConsensusEvaluation[] = [];
+  // Otimização de velocidade O(N): limita o walk-forward às últimas 120 rodadas e prefixo limitado a 90 jogadas
+  const n = rounds.length;
+  const roundEvaluations: (ConsensusEvaluation | undefined)[] = new Array(n);
+  const startIdx = Math.max(0, n - 120);
   let prevSuggested: BacBoSuggestion | null = null;
 
-  for (let i = 0; i < rounds.length; i++) {
-    const prefix = rounds.slice(0, i);
+  for (let i = startIdx; i < n; i++) {
+    const windowStart = Math.max(0, i - 90);
+    const prefix = rounds.slice(windowStart, i);
     const weights = currentWeights();
     const consensus = evaluateCurrentConsensus(prefix, weights, {
       ...options,
+      calibrationDampingFactor,
       previousSuggestedSide: prevSuggested,
     });
-    roundEvaluations.push(consensus);
+    roundEvaluations[i] = consensus;
     if (consensus.finalSuggestion === 'P' || consensus.finalSuggestion === 'B') {
       prevSuggested = consensus.finalSuggestion;
     }
 
-    if (i < 3) continue;
+    if (prefix.length < 3) continue;
 
     const actual = rounds[i].outcome;
     const seqKey = prefix
@@ -1503,9 +1967,25 @@ export function runStrategyEngineDetailed(
     }
   }
 
+  // Calcula validação OOS sobre a porção final do walk-forward para liberar >70% apenas se comprovado
+  let oosSample = 0;
+  let oosHits = 0;
+  const oosStart = Math.max(startIdx, Math.floor(n * 0.7));
+  for (let i = oosStart; i < n; i++) {
+    const ev = roundEvaluations[i];
+    if (ev && ev.recommendedBet !== 'NONE') {
+      oosSample++;
+      if (didBetOptionHit(ev.recommendedBet, rounds[i].outcome)) oosHits++;
+    }
+  }
+  const oosRatePct = oosSample > 0 ? (oosHits / oosSample) * 100 : 0;
+
   const finalWeights = currentWeights();
-  const current = evaluateCurrentConsensus(rounds, finalWeights, {
+  const current = evaluateCurrentConsensus(rounds.slice(Math.max(0, n - 180)), finalWeights, {
     ...options,
+    calibrationDampingFactor,
+    validatedOosSample: oosSample,
+    validatedOosHitRatePct: oosRatePct,
     previousSuggestedSide: prevSuggested,
   });
   const currentSigMap = new Map(current.signals.map((s) => [s.strategyId, s]));
@@ -1581,10 +2061,16 @@ export function runStrategyEngineDetailed(
       tieHedgeActive: current.tieHedgeActive,
       stakeSplitLabel: current.stakeSplitLabel,
       confidencePct: current.confidencePct,
+      realisticProbPct: current.realisticProbPct,
+      uncertaintyPct: current.uncertaintyPct,
+      sampleSufficient: current.sampleSufficient,
       corteMinimoPct: current.corteMinimoPct,
       blockedReason: current.blockedReason,
       flipHandAlert: current.flipHandAlert,
       galeAdvice: current.galeAdvice,
+      dualBetRisk: current.dualBetRisk,
+      chessScenarios: current.chessScenarios,
+      numberColorSequenceInsight: current.numberColorSequenceInsight,
       marketRegime: current.marketRegime,
       marketRegimeLabel: current.marketRegimeLabel,
       reasons: current.reasons,
@@ -1596,5 +2082,6 @@ export function runStrategyEngineDetailed(
       statusLabel: current.statusLabel,
     },
     roundEvaluations,
+    calibrationDampingFactor,
   };
 }

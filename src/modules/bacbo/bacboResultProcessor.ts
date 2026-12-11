@@ -12,6 +12,7 @@ export interface RawBacBoInput {
   playerDice?: [number, number] | null;
   bankerDice?: [number, number] | null;
   source: 'ocr' | 'manual' | 'import';
+  betPlaced?: boolean;
   timestamp?: string;
   skipDuplicateWindow?: boolean;
 }
@@ -117,6 +118,16 @@ export function validateAndBuildBacBoRound(
     }
   }
 
+  const isBetPlaced =
+    raw.source === 'import'
+      ? false
+      : typeof raw.betPlaced === 'boolean'
+      ? raw.betPlaced
+      : Boolean(
+          predictionBefore &&
+            (predictionBefore.recommendedBet ?? predictionBefore.suggestion) !== 'NONE'
+        );
+
   const record: BacBoRoundRecord = {
     id: `bb_${nextRoundNumber}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     roundNumber: nextRoundNumber,
@@ -128,6 +139,7 @@ export function validateAndBuildBacBoRound(
     playerDice: pDice,
     bankerDice: bDice,
     source: raw.source,
+    betPlaced: isBetPlaced,
     predictionBefore: predictionBefore ?? null,
   };
 

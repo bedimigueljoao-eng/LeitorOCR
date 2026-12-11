@@ -30,9 +30,12 @@ export function analyzeBacBoEngine(
   options?: {
     corteMinimoPct?: number;
     maxGale?: 0 | 1 | 2;
+    tieProtectionPct?: number;
     persistentMemory?: import('./types').BacBoPersistentMemory | null;
   }
 ): BacBoEngineAnalysis {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
   const beadPlate = buildBeadPlate(rounds);
   const streaks = analyzeStreaks(rounds);
   const patterns = analyzePatterns(rounds);
@@ -42,7 +45,8 @@ export function analyzeBacBoEngine(
   const learning = runLearningEngine(
     rounds,
     strategies,
-    detailedStrategies.roundEvaluations
+    detailedStrategies.roundEvaluations,
+    detailedStrategies.calibrationDampingFactor
   );
   const statistics = computeBacBoStatistics(
     rounds,
@@ -67,6 +71,9 @@ export function analyzeBacBoEngine(
     tieHedgeRecommended: strategies.tieHedgeActive,
     stakeSplitLabel: strategies.stakeSplitLabel,
     confidencePct: strategies.confidencePct,
+    realisticProbPct: strategies.realisticProbPct,
+    uncertaintyPct: strategies.uncertaintyPct,
+    sampleSufficient: strategies.sampleSufficient,
     surfStatus: streaks.surf.status,
     surfSide: streaks.surf.side,
     surfLength: streaks.surf.length,
@@ -88,7 +95,11 @@ export function analyzeBacBoEngine(
     confidenceLabel: probabilities.statisticalConfidence,
     galeAdvice: strategies.galeAdvice,
     flipHandAlert: strategies.flipHandAlert,
+    dualBetRisk: strategies.dualBetRisk,
   };
+
+  const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const analysisDurationMs = Number(Math.max(0.01, t1 - t0).toFixed(2));
 
   return {
     totalRounds: rounds.length,
@@ -102,5 +113,6 @@ export function analyzeBacBoEngine(
     statistics,
     probabilities,
     currentSnapshot,
+    analysisDurationMs,
   };
 }

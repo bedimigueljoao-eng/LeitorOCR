@@ -76,6 +76,7 @@ interface BacBoDashboardProps {
     playerDice?: [number, number] | null;
     bankerDice?: [number, number] | null;
     source: 'ocr' | 'manual' | 'import';
+    betPlaced?: boolean;
   }) => { valid: boolean; reason?: string };
   onUndoLast: () => void;
   onImportRounds: (restored: BacBoRoundRecord[], options?: { replace?: boolean }) => void;
@@ -193,6 +194,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
   onChangeBacBoScanMode,
 }) => {
   const [selectedWinningNum, setSelectedWinningNum] = useState<number | null>(null);
+  const [countAsPlacedBet, setCountAsPlacedBet] = useState(true);
   const [quickCommandInput, setQuickCommandInput] = useState('');
   const [showBankrollPanel, setShowBankrollPanel] = useState(false);
   const [copiedPromptMsg, setCopiedPromptMsg] = useState(false);
@@ -258,6 +260,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
       playerDice: pDice,
       bankerDice: bDice,
       source: 'manual',
+      betPlaced: countAsPlacedBet && strategies.recommendedBet !== 'NONE',
     });
 
     if (!res.valid) {
@@ -295,6 +298,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         outcome: item.outcome,
         winningTotal: item.total ?? selectedWinningNum ?? null,
         source: 'manual',
+        betPlaced: countAsPlacedBet && strategies.recommendedBet !== 'NONE',
       });
       if (!res.valid) {
         setInputError(res.reason ?? 'Dados inválidos.');
@@ -335,6 +339,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
       playerDice: pDice,
       bankerDice: bDice,
       source: 'manual',
+      betPlaced: countAsPlacedBet && strategies.recommendedBet !== 'NONE',
     });
     if (!res.valid) {
       setInputError(res.reason ?? 'Totais inválidos.');
@@ -648,26 +653,35 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
               <span>
-                Base: <strong className="text-slate-100">{baseCount}</strong>
+                Histórico Mesa: <strong className="text-slate-100">{statistics.importedCount}</strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Ao vivo: <strong className="text-slate-100">{sessionCount}</strong>
+                Apostas Reais:{' '}
+                <strong className="text-slate-100">{statistics.placedBets.suggestions}</strong>
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 font-semibold">
-                Acerto: {statistics.overall.hitRatePct.toFixed(1)}% ({statistics.overall.hits})
+                Acerto Real:{' '}
+                {statistics.placedBets.suggestions > 0
+                  ? `${statistics.placedBets.hitRatePct.toFixed(1)}% (${statistics.placedBets.hits})`
+                  : `${statistics.overall.hitRatePct.toFixed(1)}% (${statistics.overall.hits})`}
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-red-400 font-semibold">
-                Erro: {statistics.overall.errorRatePct.toFixed(1)}% ({statistics.overall.misses})
+                Erros:{' '}
+                {statistics.placedBets.suggestions > 0
+                  ? statistics.placedBets.misses
+                  : statistics.overall.misses}
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-blue-300 font-semibold">
-                Memória Global: {persistentMemory.totalLearnedRounds} ({persistentMemory.sessionsCount} sessões)
+                Memória: {persistentMemory.totalLearnedRounds} ({persistentMemory.sessionsCount}s)
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-slate-300">{strategies.marketRegimeLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-400">{analysis.analysisDurationMs.toFixed(1)}ms</span>
             </div>
             <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-100">
               Bac Bo Ao Vivo — Sniper, Grelha 2–12 &amp; Proteção de Banca
@@ -1053,44 +1067,109 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     {strategies.recommendedLabel}
                   </span>
                   <div className="font-mono text-xs tabular-nums space-y-0.5">
-                    <div className="text-slate-200 font-semibold">
-                      Confiança: {strategies.confidencePct}% · {strategies.galeAdvice}
+                    <div className="text-slate-100 font-semibold flex flex-wrap items-center gap-2">
+                      <span>
+                        Prob. Realista:{' '}
+                        <strong className="text-emerald-300">
+                          {strategies.realisticProbPct.toFixed(1)}% ± {strategies.uncertaintyPct}%
+                        </strong>
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-300">
+                        Convergência: {strategies.confidencePct}%
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span>{strategies.galeAdvice}</span>
                     </div>
+                    {!strategies.sampleSufficient && (
+                      <div className="text-amber-300 text-[11px]">
+                        Dados insuficientes (&lt;12 rodadas): probabilidade ancorada no teórico dos dados (44.4% / 11.3%).
+                      </div>
+                    )}
                     <div className="text-emerald-300">
                       Stake Cor: {bankrollPlan.stakeCor.toFixed(2)} ({bankrollConfig.stakePct}%) · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
                       {bankrollPlan.stakeEmpate.toFixed(2)}
                     </div>
                     {strategies.tieHedgeActive && (
                       <div className="text-amber-300">
-                        Retorno no Empate: 90% cor ({bankrollPlan.devolucaoCorEmpate.toFixed(2)}) + 4× a 88×
+                        Cobertura Empate Ativa: devolução 90% cor ({bankrollPlan.devolucaoCorEmpate.toFixed(2)}) + 4× a 88×
                       </div>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Probabilidades do Modelo */}
+              {/* Probabilidades Calibradas do Modelo */}
               <div className="grid grid-cols-3 gap-2.5 text-center font-mono tabular-nums shrink-0">
                 <div className="rounded-lg border border-blue-500/35 bg-[#0B0F17]/90 px-3 py-2">
-                  <div className="text-[10px] text-blue-300">AZUL</div>
+                  <div className="text-[10px] text-blue-300">AZUL (44.4%)</div>
                   <div className="text-base font-bold text-blue-400">
                     {probabilities.modelEstimate.player.toFixed(1)}%
                   </div>
                 </div>
                 <div className="rounded-lg border border-amber-500/35 bg-[#0B0F17]/90 px-3 py-2">
-                  <div className="text-[10px] text-amber-300">AMARELO</div>
+                  <div className="text-[10px] text-amber-300">AMARELO (11.3%)</div>
                   <div className="text-base font-bold text-amber-300">
                     {probabilities.modelEstimate.tie.toFixed(1)}%
                   </div>
                 </div>
                 <div className="rounded-lg border border-red-500/35 bg-[#0B0F17]/90 px-3 py-2">
-                  <div className="text-[10px] text-red-300">VERMELHO</div>
+                  <div className="text-[10px] text-red-300">VERMELHO (44.4%)</div>
                   <div className="text-base font-bold text-red-400">
                     {probabilities.modelEstimate.banker.toFixed(1)}%
                   </div>
                 </div>
               </div>
             </div>
+
+            {/* Avaliação Transparente de Aposta Dupla (quando PT ou BT recomendado) */}
+            {strategies.dualBetRisk && (
+              <div className="rounded-lg border border-amber-500/40 bg-[#0B0F17]/90 p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-300">
+                    Aposta Dupla Ativa: {strategies.dualBetRisk.primaryLabel} + Empate (Risco Transparente)
+                  </span>
+                  <span className="font-mono text-slate-200 tabular-nums">
+                    Cobertura Total: <strong>{strategies.dualBetRisk.winProbPct.toFixed(1)}%</strong> ({strategies.dualBetRisk.primaryColorProbPct.toFixed(1)}% cor + {strategies.dualBetRisk.tieCoverProbPct.toFixed(1)}% empate)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                  <div className="rounded border border-slate-800 bg-[#131924] px-2.5 py-1.5">
+                    <div className="text-slate-400">Vitória da Cor</div>
+                    <div className="text-emerald-400 font-bold">
+                      +{strategies.dualBetRisk.netOnColorWin.toFixed(2)} u
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800 bg-[#131924] px-2.5 py-1.5">
+                    <div className="text-slate-400">Empate (4×..88×)</div>
+                    <div className="text-amber-300 font-bold">
+                      +{strategies.dualBetRisk.netOnTieCoverMin.toFixed(2)} a +{strategies.dualBetRisk.netOnTieCoverMax.toFixed(2)} u
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800 bg-[#131924] px-2.5 py-1.5">
+                    <div className="text-slate-400">Risco Perda ({strategies.dualBetRisk.lossProbPct.toFixed(1)}%)</div>
+                    <div className="text-red-400 font-bold">
+                      {strategies.dualBetRisk.netOnLoss.toFixed(2)} u
+                    </div>
+                  </div>
+                  <div className="rounded border border-slate-800 bg-[#131924] px-2.5 py-1.5">
+                    <div className="text-slate-400">EV Estimado</div>
+                    <div className="text-slate-200 font-bold">
+                      {strategies.dualBetRisk.expectedValuePct >= 0 ? '+' : ''}
+                      {strategies.dualBetRisk.expectedValuePct.toFixed(2)}%
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400">{strategies.dualBetRisk.riskSummary}</p>
+              </div>
+            )}
+
+            {/* Leitura Sequencial [Número, Cor] */}
+            {strategies.numberColorSequenceInsight && (
+              <div className="rounded-lg border border-blue-500/35 bg-blue-500/10 px-4 py-2 text-xs text-blue-200">
+                <strong>Leitura [Número, Cor]:</strong> {strategies.numberColorSequenceInsight}
+              </div>
+            )}
 
             {strategies.flipHandAlert && (
               <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2">
@@ -1152,6 +1231,55 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
               )}
             </div>
 
+            {/* Raciocínio Estratégico Tipo Xadrez (Avaliação Multi-Cenário) */}
+            {strategies.chessScenarios.length > 0 && (
+              <div className="space-y-2 border-t border-slate-800/80 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Avaliação Multi-Cenário (Estilo Xadrez — Risco vs Retorno)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Comparação realista de todas as ações possíveis sem assumir certeza
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono tabular-nums">
+                  {strategies.chessScenarios.map((sc) => {
+                    const isBest = sc.action === strategies.recommendedBet;
+                    return (
+                      <div
+                        key={sc.action}
+                        className={`rounded-lg border p-2.5 space-y-1 ${
+                          isBest
+                            ? 'border-emerald-500/60 bg-emerald-950/25'
+                            : 'border-slate-800 bg-[#0B0F17]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-sans font-bold text-slate-100">
+                          <span className="truncate">{sc.actionLabel}</span>
+                          <span
+                            className={
+                              sc.lookaheadScore >= 0 ? 'text-emerald-400' : 'text-red-400'
+                            }
+                          >
+                            {sc.lookaheadScore >= 0 ? '+' : ''}
+                            {sc.lookaheadScore.toFixed(0)}
+                          </span>
+                        </div>
+                        <div className="text-slate-300">
+                          Cob: {sc.winCoverProbPct.toFixed(1)}% · EV:{' '}
+                          {sc.expectedValuePct >= 0 ? '+' : ''}
+                          {sc.expectedValuePct.toFixed(1)}%
+                        </div>
+                        <div className="font-sans text-[10px] text-slate-400 line-clamp-2">
+                          {sc.note}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Motivos e Nota Matemática */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs border-t border-slate-800/80 pt-3">
               <div className="space-y-1">
@@ -1175,7 +1303,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   </strong>
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Diretriz: Leitura estrutural e gestão de banca são critérios de disciplina, nunca garantia matemática, pois cada lançamento de dados é aleatório e independente.
+                  Importante: os lançamentos de dados do Bac Bo são independentes; identificação de padrões organiza a gestão de risco, não garante probabilidade maior na jogada seguinte.
                 </div>
               </div>
             </div>
@@ -1622,9 +1750,25 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </div>
               </div>
 
-              {/* PASSO 2: COR DA RODADA */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-mono text-slate-400">2. Cor Vencedora:</div>
+              {/* PASSO 2: COR DA RODADA + CONTROLO DE APOSTA REAL */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-mono text-slate-400">2. Cor Vencedora:</span>
+                  <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={countAsPlacedBet && strategies.recommendedBet !== 'NONE'}
+                      disabled={strategies.recommendedBet === 'NONE'}
+                      onChange={(e) => setCountAsPlacedBet(e.target.checked)}
+                      className="accent-emerald-500 h-3.5 w-3.5"
+                    />
+                    <span>
+                      {strategies.recommendedBet === 'NONE'
+                        ? 'Sem entrada sugerida (só registo)'
+                        : 'Contar como aposta efetiva nesta rodada'}
+                    </span>
+                  </label>
+                </div>
                 <div className="grid grid-cols-3 gap-2.5">
                   <button
                     type="button"
@@ -2289,6 +2433,161 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
             </div>
           </section>
 
+          {/* Auditoria de Erros, Calibração Brier & Separação Real vs Backtest */}
+          <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Auditoria de Erros, Calibração Brier &amp; Desempenho Real
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Apostas reais e previsões ao vivo são mantidas separadas da simulação sobre o histórico importado da mesa.
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-400 tabular-nums">
+                Processamento: {analysis.analysisDurationMs.toFixed(1)} ms
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400">Apostas Realizadas</div>
+                <div className="mt-1 font-mono text-base font-bold text-emerald-400 tabular-nums">
+                  {statistics.placedBets.hits}/{statistics.placedBets.suggestions} (
+                  {statistics.placedBets.hitRatePct.toFixed(1)}%)
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400">Backtest Histórico (Separado)</div>
+                <div className="mt-1 font-mono text-base font-bold text-blue-300 tabular-nums">
+                  {statistics.historicalBacktest.hits}/{statistics.historicalBacktest.suggestions} (
+                  {statistics.historicalBacktest.hitRatePct.toFixed(1)}%)
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400">Brier Score (Calibração)</div>
+                <div className="mt-1 font-mono text-base font-bold text-slate-100 tabular-nums">
+                  {learning.brierScore !== null ? learning.brierScore.toFixed(4) : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
+                <div className="text-slate-400">Fator Autocorreção</div>
+                <div className="mt-1 font-mono text-base font-bold text-amber-300 tabular-nums">
+                  {learning.calibrationDampingFactor.toFixed(2)}×
+                </div>
+              </div>
+            </div>
+
+            {learning.topFailureCauses.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-300">
+                  Principais Causas de Erro Identificadas:
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {learning.topFailureCauses.map((fc) => (
+                    <span
+                      key={fc.cause}
+                      className="rounded border border-red-500/35 bg-red-950/20 px-2.5 py-1 text-red-200"
+                    >
+                      {fc.cause} ({fc.count}×)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="overflow-x-auto">
+                <div className="text-xs font-semibold text-slate-300 mb-2">
+                  Faixas de Calibração (Previsto vs Real Ao Vivo)
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="py-1.5 pr-2 font-medium">Faixa</th>
+                      <th className="py-1.5 px-2 font-medium text-right">Qtd</th>
+                      <th className="py-1.5 px-2 font-medium text-right">Prev. Média</th>
+                      <th className="py-1.5 px-2 font-medium text-right">Acerto Real</th>
+                      <th className="py-1.5 pl-2 font-medium text-right">Desvio</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                    {learning.calibrationBuckets.map((b) => (
+                      <tr key={b.band}>
+                        <td className="py-1.5 pr-2 text-slate-200">{b.band}</td>
+                        <td className="py-1.5 px-2 text-right text-slate-400">{b.samples}</td>
+                        <td className="py-1.5 px-2 text-right text-slate-300">
+                          {b.samples > 0 ? `${b.predictedAvgPct.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right text-emerald-400">
+                          {b.samples > 0 ? `${b.actualHitRatePct.toFixed(1)}%` : '—'}
+                        </td>
+                        <td
+                          className={`py-1.5 pl-2 text-right ${
+                            b.samples === 0
+                              ? 'text-slate-500'
+                              : b.calibrationGapPct >= 0
+                              ? 'text-emerald-400'
+                              : 'text-red-400'
+                          }`}
+                        >
+                          {b.samples > 0
+                            ? `${b.calibrationGapPct >= 0 ? '+' : ''}${b.calibrationGapPct.toFixed(1)}pp`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="text-xs font-semibold text-slate-300 mb-2">
+                  Registo de Auditoria das Últimas Previsões
+                </div>
+                {learning.recentAuditLog.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Ainda sem previsões ao vivo avaliadas nesta sessão.
+                  </p>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-400">
+                        <th className="py-1.5 pr-2 font-medium">#</th>
+                        <th className="py-1.5 px-2 font-medium">Aposta</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Prob.</th>
+                        <th className="py-1.5 px-2 font-medium">Saiu</th>
+                        <th className="py-1.5 pl-2 font-medium text-right">Brier</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                      {learning.recentAuditLog.slice(0, 8).map((entry) => (
+                        <tr key={`audit-${entry.roundNumber}`}>
+                          <td className="py-1.5 pr-2 text-slate-400">#{entry.roundNumber}</td>
+                          <td className="py-1.5 px-2 text-slate-200">{entry.predictedLabel}</td>
+                          <td className="py-1.5 px-2 text-right text-slate-300">
+                            {entry.assignedProbPct.toFixed(1)}%
+                          </td>
+                          <td
+                            className={`py-1.5 px-2 font-bold ${
+                              entry.hit ? 'text-emerald-400' : 'text-red-400'
+                            }`}
+                          >
+                            {formatOutcomeShort(entry.actualOutcome)}
+                            {entry.actualWinningTotal ? ` (${entry.actualWinningTotal})` : ''}
+                          </td>
+                          <td className="py-1.5 pl-2 text-right text-slate-400">
+                            {entry.brierError.toFixed(3)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </section>
+
           {/* Validação Fora da Amostra e Modelos Dinâmicos */}
           <section className="rounded-xl border border-slate-800 bg-[#131924] p-5 space-y-4">
             <h2 className="text-base font-semibold text-slate-100">
@@ -2302,7 +2601,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3">
-                <div className="text-slate-400">Geral Desde o Início</div>
+                <div className="text-slate-400">Geral Walk-Forward</div>
                 <div className="mt-1 font-mono text-lg font-bold text-slate-100 tabular-nums">
                   {learning.overallHitRatePct.toFixed(1)}% ({learning.overallSamples} am.)
                 </div>

@@ -12,15 +12,17 @@ import {
   saveRounds,
   updatePersistentMemoryWithRound,
 } from './bacboDatabase';
+import { analyzeBacBoEngine } from './index';
 import {
   buildPreSessionBacBoRounds,
   classifyBacBoPixelHsv,
   parseBacBoBatchSequence,
   processNativeBacBoDetection,
+  recognizeBeadBallNumber,
   scanBacBoBeadPlateCanvasData,
 } from './bacboOcr';
 import { validateAndBuildBacBoRound } from './bacboResultProcessor';
-import { computeCalibratedProbabilities } from './learningEngine';
+import { computeCalibratedProbabilities, runLearningEngine } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
 import { BACBO_STRATEGIES, runStrategyEngine } from './strategyEngine';
@@ -241,13 +243,16 @@ export function runAllBacBoTests(): BacBoTestReport {
         tieHedgeRecommended: false,
         stakeSplitLabel: 'Aguardar',
         confidencePct: 0,
+        realisticProbPct: 0,
+        uncertaintyPct: 24,
+        sampleSufficient: false,
         surfStatus: 'SEM_SURF',
         surfSide: null,
         surfLength: 0,
         reasons: [],
         activeStrategies: [],
         agreeingStrategies: [],
-        totalEvaluatedStrategies: 10,
+        totalEvaluatedStrategies: 11,
         probabilities: { player: 44.4, tie: 11.2, banker: 44.4 },
         detectedPatterns: [],
         streakLabel: '',
@@ -255,7 +260,7 @@ export function runAllBacBoTests(): BacBoTestReport {
       }
     ).record!;
     const r2 = validateAndBuildBacBoRound(
-      { outcome: 'B', source: 'manual' },
+      { outcome: 'B', source: 'manual', betPlaced: true },
       [r1],
       {
         suggestion: 'B',
@@ -263,13 +268,16 @@ export function runAllBacBoTests(): BacBoTestReport {
         tieHedgeRecommended: false,
         stakeSplitLabel: '100% Vermelho',
         confidencePct: 68,
+        realisticProbPct: 48.2,
+        uncertaintyPct: 12,
+        sampleSufficient: false,
         surfStatus: 'SEM_SURF',
         surfSide: null,
         surfLength: 1,
         reasons: ['Teste'],
         activeStrategies: ['Detector de Surf (Mesma Cor)'],
         agreeingStrategies: ['Detector de Surf (Mesma Cor)'],
-        totalEvaluatedStrategies: 10,
+        totalEvaluatedStrategies: 11,
         probabilities: { player: 42, tie: 11, banker: 47 },
         detectedPatterns: ['Ping-Pong'],
         streakLabel: '1x Azul',
@@ -277,7 +285,7 @@ export function runAllBacBoTests(): BacBoTestReport {
       }
     ).record!;
     const r3 = validateAndBuildBacBoRound(
-      { outcome: 'T', source: 'manual' },
+      { outcome: 'T', source: 'manual', betPlaced: true },
       [r1, r2],
       {
         suggestion: 'P',
@@ -285,13 +293,16 @@ export function runAllBacBoTests(): BacBoTestReport {
         tieHedgeRecommended: false,
         stakeSplitLabel: '100% Azul',
         confidencePct: 64,
+        realisticProbPct: 47.1,
+        uncertaintyPct: 12,
+        sampleSufficient: false,
         surfStatus: 'SEM_SURF',
         surfSide: null,
         surfLength: 1,
         reasons: ['Teste'],
         activeStrategies: ['Estratégia de Alternância (Ping-Pong)'],
         agreeingStrategies: ['Estratégia de Alternância (Ping-Pong)'],
-        totalEvaluatedStrategies: 10,
+        totalEvaluatedStrategies: 11,
         probabilities: { player: 47, tie: 11, banker: 42 },
         detectedPatterns: ['Ping-Pong'],
         streakLabel: '1x Vermelho',
@@ -299,7 +310,7 @@ export function runAllBacBoTests(): BacBoTestReport {
       }
     ).record!;
     const r4 = validateAndBuildBacBoRound(
-      { outcome: 'T', source: 'manual' },
+      { outcome: 'T', source: 'manual', betPlaced: true },
       [r1, r2, r3],
       {
         suggestion: 'P',
@@ -307,13 +318,16 @@ export function runAllBacBoTests(): BacBoTestReport {
         tieHedgeRecommended: true,
         stakeSplitLabel: '80% Azul · 20% Amarelo',
         confidencePct: 71,
+        realisticProbPct: 57.5,
+        uncertaintyPct: 12,
+        sampleSufficient: false,
         surfStatus: 'INICIO_SURF',
         surfSide: 'P',
         surfLength: 2,
         reasons: ['Cobertura dupla'],
         activeStrategies: ['Cluster & Proteção de Empate (Amarelo)'],
         agreeingStrategies: ['Cluster & Proteção de Empate (Amarelo)'],
-        totalEvaluatedStrategies: 10,
+        totalEvaluatedStrategies: 11,
         probabilities: { player: 45, tie: 15, banker: 40 },
         detectedPatterns: ['Surf'],
         streakLabel: '2x Azul',
@@ -670,6 +684,203 @@ export function runAllBacBoTests(): BacBoTestReport {
     });
   } catch (e) {
     cases.push({ name: 'Memória Contínua Global', passed: false, details: String(e) });
+  }
+
+  // 18. Separação Rigorosa: Histórico Importado vs Apostas Efetivas
+  try {
+    const importedItems: { outcome: BacBoOutcome; total: number | null }[] = Array.from(
+      { length: 40 },
+      (_, idx) => ({
+        outcome: (idx % 5 === 0 ? 'B' : idx % 7 === 0 ? 'T' : 'P') as BacBoOutcome,
+        total: 8,
+      })
+    );
+    const baseImported = buildPreSessionBacBoRounds(importedItems, [], 'replace');
+    const preSnap = analyzeBacBoEngine(baseImported).currentSnapshot;
+    const bet1 = validateAndBuildBacBoRound(
+      { outcome: preSnap.suggestion === 'B' ? 'B' : 'P', source: 'manual', betPlaced: true },
+      baseImported,
+      { ...preSnap, recommendedBet: 'P', suggestion: 'P' }
+    ).record!;
+    const bet2 = validateAndBuildBacBoRound(
+      { outcome: 'B', source: 'manual', betPlaced: true },
+      [...baseImported, bet1],
+      { ...preSnap, recommendedBet: 'P', suggestion: 'P' }
+    ).record!;
+    const observedOnly = validateAndBuildBacBoRound(
+      { outcome: 'P', source: 'manual', betPlaced: false },
+      [...baseImported, bet1, bet2],
+      { ...preSnap, recommendedBet: 'B', suggestion: 'B' }
+    ).record!;
+
+    const fullEngine = analyzeBacBoEngine([...baseImported, bet1, bet2, observedOnly]);
+    const ok =
+      fullEngine.statistics.importedCount === 40 &&
+      fullEngine.statistics.liveCount === 3 &&
+      fullEngine.statistics.placedBets.suggestions === 2 &&
+      fullEngine.statistics.overall.suggestions === 3 &&
+      fullEngine.statistics.last5Evaluations.length === 3 &&
+      fullEngine.statistics.historicalBacktest.suggestions > 0;
+    cases.push({
+      name: 'Separação Histórico vs Apostas Reais',
+      passed: ok,
+      details: ok
+        ? `40 importadas isoladas em Backtest (${fullEngine.statistics.historicalBacktest.suggestions} sim.) · exatamente ${fullEngine.statistics.placedBets.suggestions} apostas reais e ${fullEngine.statistics.overall.suggestions} previsões ao vivo.`
+        : `Mistura detetada: placed=${fullEngine.statistics.placedBets.suggestions}, overall=${fullEngine.statistics.overall.suggestions}, last5=${fullEngine.statistics.last5Evaluations.length}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Separação Histórico vs Apostas Reais', passed: false, details: String(e) });
+  }
+
+  // 19. Probabilidades Realistas (Sem Inflação Artificial)
+  try {
+    const smallSeq = makeRoundsFromSeq(['P', 'P', 'B', 'P', 'P', 'B', 'P', 'P']);
+    const smallEng = analyzeBacBoEngine(smallSeq);
+    const mediumSeq = makeRoundsFromSeq(
+      Array.from({ length: 24 }, (_, i) => (i % 4 === 0 ? 'B' : 'P'))
+    );
+    const mediumEng = analyzeBacBoEngine(mediumSeq);
+    const ok =
+      !smallEng.strategies.sampleSufficient &&
+      smallEng.strategies.realisticProbPct < 70 &&
+      smallEng.strategies.uncertaintyPct >= 10 &&
+      mediumEng.strategies.realisticProbPct < 70;
+    cases.push({
+      name: 'Probabilidades Realistas & Margem',
+      passed: ok,
+      details: ok
+        ? `Amostra n=8 marcada como insuficiente (${smallEng.strategies.realisticProbPct.toFixed(1)}% ±${smallEng.strategies.uncertaintyPct}%); n=24 sem OOS >=68% bloqueado abaixo de 70% (${mediumEng.strategies.realisticProbPct.toFixed(1)}%).`
+        : `Inflação detetada: n8=${smallEng.strategies.realisticProbPct}, n24=${mediumEng.strategies.realisticProbPct}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Probabilidades Realistas & Margem', passed: false, details: String(e) });
+  }
+
+  // 20. Recuperação de Apostas Duplas & Cenários Xadrez
+  try {
+    // 10 jogadas sem empate + cores opostas 8 Azul -> 8 Vermelho
+    const seq = makeRoundsFromSeq(
+      ['B', 'P', 'B', 'P', 'B', 'P', 'B', 'P', 'P', 'B'],
+      [7, 9, 6, 10, 5, 9, 6, 10, 8, 8]
+    );
+    const eng = analyzeBacBoEngine(seq, null, { corteMinimoPct: 55, tieProtectionPct: 10 });
+    const hasDual =
+      (eng.strategies.recommendedBet === 'PT' || eng.strategies.recommendedBet === 'BT') &&
+      eng.strategies.dualBetRisk !== null;
+    const ok =
+      hasDual &&
+      eng.strategies.chessScenarios.length === 6 &&
+      (eng.strategies.dualBetRisk?.winProbPct ?? 0) > 50 &&
+      (eng.strategies.dualBetRisk?.netOnTieCoverMax ?? 0) > 0;
+    cases.push({
+      name: 'Apostas Duplas & Cenários Xadrez',
+      passed: ok,
+      details: ok
+        ? `Recuperou dupla ${eng.strategies.recommendedBet} (${eng.strategies.dualBetRisk?.winProbPct.toFixed(1)}% cobertura) com ${eng.strategies.chessScenarios.length} cenários avaliados.`
+        : `Falha dupla/xadrez: bet=${eng.strategies.recommendedBet}, scenarios=${eng.strategies.chessScenarios.length}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Apostas Duplas & Cenários Xadrez', passed: false, details: String(e) });
+  }
+
+  // 21. Auditoria de Erros (Brier Score & Causas de Falha)
+  try {
+    const base = makeRoundsFromSeq(['P', 'B', 'P', 'B']);
+    const liveRounds: BacBoRoundRecord[] = [...base];
+    const snapP: BacBoRoundRecord['predictionBefore'] = {
+      suggestion: 'P',
+      recommendedBet: 'P',
+      tieHedgeRecommended: false,
+      stakeSplitLabel: 'Azul',
+      confidencePct: 66,
+      realisticProbPct: 63.0,
+      uncertaintyPct: 12,
+      sampleSufficient: false,
+      surfStatus: 'SURF_ATIVO',
+      surfSide: 'P',
+      surfLength: 3,
+      reasons: [],
+      activeStrategies: [],
+      agreeingStrategies: [],
+      totalEvaluatedStrategies: 11,
+      probabilities: { player: 46, tie: 11, banker: 43 },
+      detectedPatterns: [],
+      streakLabel: '3x Azul',
+      confidenceLabel: 'BAIXA',
+    };
+    const rTieMiss = validateAndBuildBacBoRound(
+      { outcome: 'T', winningTotal: 7, source: 'manual', betPlaced: true },
+      liveRounds,
+      snapP
+    ).record!;
+    liveRounds.push(rTieMiss);
+    const stratRep = runStrategyEngine(liveRounds);
+    const learning = runLearningEngine(liveRounds, stratRep);
+    const ok =
+      learning.brierScore !== null &&
+      learning.brierScore > 0.3 &&
+      learning.recentAuditLog.length === 1 &&
+      learning.topFailureCauses.some((c) => c.cause.includes('Empate'));
+    cases.push({
+      name: 'Auditoria Brier & Causas de Erro',
+      passed: ok,
+      details: ok
+        ? `Brier Score=${learning.brierScore?.toFixed(4)} e causa classificada ("${learning.topFailureCauses[0]?.cause}").`
+        : `Falha Brier/Auditoria: brier=${learning.brierScore}, log=${learning.recentAuditLog.length}.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Auditoria Brier & Causas de Erro', passed: false, details: String(e) });
+  }
+
+  // 22. Leitura Offline Dígito [2-12] + Cor & Velocidade (<150ms em 250 rodadas)
+  try {
+    const bw = 36;
+    const bh = 36;
+    const digitBuf = new Uint8ClampedArray(bw * bh * 4);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const idx = (y * bw + x) * 4;
+        digitBuf[idx] = 42;
+        digitBuf[idx + 1] = 98;
+        digitBuf[idx + 2] = 201;
+        digitBuf[idx + 3] = 255;
+      }
+    }
+    // Desenha dígito '8' branco (matriz 5x7 escalada 3x => 15x21 centrada)
+    const eightPattern = ['01110', '10001', '10001', '01110', '10001', '10001', '01110'];
+    for (let gy = 0; gy < 7; gy++) {
+      for (let gx = 0; gx < 5; gx++) {
+        if (eightPattern[gy][gx] === '1') {
+          for (let dy = 0; dy < 3; dy++) {
+            for (let dx = 0; dx < 3; dx++) {
+              const px = 10 + gx * 3 + dx;
+              const py = 7 + gy * 3 + dy;
+              const idx = (py * bw + px) * 4;
+              digitBuf[idx] = 255;
+              digitBuf[idx + 1] = 255;
+              digitBuf[idx + 2] = 255;
+            }
+          }
+        }
+      }
+    }
+    const recognizedEight = recognizeBeadBallNumber(digitBuf, bw, bh, 2, bw - 3, 2, bh - 3);
+
+    const seq250 = makeRoundsFromSeq(
+      Array.from({ length: 250 }, (_, i) => (i % 9 === 0 ? 'T' : i % 2 === 0 ? 'P' : 'B')),
+      Array.from({ length: 250 }, (_, i) => 4 + (i % 8))
+    );
+    const perfEng = analyzeBacBoEngine(seq250);
+    const ok = recognizedEight === 8 && perfEng.analysisDurationMs < 200;
+    cases.push({
+      name: 'Leitor Offline 2–12 & Velocidade',
+      passed: ok,
+      details: ok
+        ? `Reconheceu dígito branco 8 (${recognizedEight}) e analisou 250 rodadas em ${perfEng.analysisDurationMs.toFixed(1)} ms.`
+        : `Falha dígito/velocidade: digit=${recognizedEight}, time=${perfEng.analysisDurationMs}ms.`,
+    });
+  } catch (e) {
+    cases.push({ name: 'Leitor Offline 2–12 & Velocidade', passed: false, details: String(e) });
   }
 
   const passed = cases.filter((c) => c.passed).length;

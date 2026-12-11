@@ -120,6 +120,7 @@ export default function App() {
     loadBankrollConfigSync()
   );
   const [splitWinningNum, setSplitWinningNum] = useState<number | null>(null);
+  const [splitCountBet, setSplitCountBet] = useState<boolean>(true);
   const [baseCount, setBaseCount] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(STORAGE_KEY_BASE_COUNT) || '0');
@@ -203,9 +204,16 @@ export default function App() {
       analyzeBacBoEngine(rounds, null, {
         corteMinimoPct: bankrollConfig.corteMinimoPct,
         maxGale: bankrollConfig.maxGale,
+        tieProtectionPct: bankrollConfig.tieProtectionPct,
         persistentMemory,
       }),
-    [rounds, bankrollConfig.corteMinimoPct, bankrollConfig.maxGale, persistentMemory]
+    [
+      rounds,
+      bankrollConfig.corteMinimoPct,
+      bankrollConfig.maxGale,
+      bankrollConfig.tieProtectionPct,
+      persistentMemory,
+    ]
   );
   const analysisRef = useRef(analysis);
   analysisRef.current = analysis;
@@ -313,6 +321,7 @@ export default function App() {
     playerDice?: [number, number] | null;
     bankerDice?: [number, number] | null;
     source: 'ocr' | 'manual' | 'import';
+    betPlaced?: boolean;
   }): { valid: boolean; reason?: string } => {
     const res = validateAndBuildBacBoRound(
       input,
@@ -341,21 +350,23 @@ export default function App() {
       setLastLiveResultAt(now);
       setCycleNowMs(now);
 
-      const delta = computeRoundBankrollDelta(
-        bankrollConfig,
-        analysis.strategies.recommendedBet,
-        res.record.outcome,
-        res.record.winningTotal
-      );
-      if (delta !== 0) {
-        const nextBanca = Math.max(0, Number((bankrollConfig.bancaAtual + delta).toFixed(2)));
-        const plan = computeBankrollPlan(bankrollConfig);
-        const hitGreen = bankrollConfig.autoGordura && nextBanca >= plan.metaStopGreenValor;
-        setBankrollConfig((prevCfg) => ({
-          ...prevCfg,
-          bancaAtual: nextBanca,
-          operandoGordura: prevCfg.operandoGordura || hitGreen,
-        }));
+      if (res.record.betPlaced) {
+        const delta = computeRoundBankrollDelta(
+          bankrollConfig,
+          analysis.strategies.recommendedBet,
+          res.record.outcome,
+          res.record.winningTotal
+        );
+        if (delta !== 0) {
+          const nextBanca = Math.max(0, Number((bankrollConfig.bancaAtual + delta).toFixed(2)));
+          const plan = computeBankrollPlan(bankrollConfig);
+          const hitGreen = bankrollConfig.autoGordura && nextBanca >= plan.metaStopGreenValor;
+          setBankrollConfig((prevCfg) => ({
+            ...prevCfg,
+            bancaAtual: nextBanca,
+            operandoGordura: prevCfg.operandoGordura || hitGreen,
+          }));
+        }
       }
     }
     return { valid: true };
@@ -538,14 +549,15 @@ export default function App() {
             <div className="text-[10px] leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="text-emerald-400 font-semibold">
-                  Acerto: {statistics.overall.hitRatePct.toFixed(1)}% ({statistics.overall.hits})
+                  Apostas: {statistics.placedBets.hits}/{statistics.placedBets.suggestions} (
+                  {statistics.placedBets.hitRatePct.toFixed(0)}%)
                 </span>
                 <span className="text-red-400 font-semibold">
-                  Erro: {statistics.overall.errorRatePct.toFixed(1)}% ({statistics.overall.misses})
+                  Erros: {statistics.placedBets.misses}
                 </span>
               </div>
               <div className="text-[9px] text-slate-400">
-                Base: {baseCount} · Sessão: {sessionCount} · {streaks.surf.status}
+                Hist: {statistics.importedCount} · Ao Vivo: {statistics.liveCount} · {streaks.surf.status}
               </div>
             </div>
           </div>
@@ -650,7 +662,8 @@ export default function App() {
                 {formatBetOptionLabel(strategies.recommendedBet)}
               </span>
               <span className="font-mono text-[10px] font-bold text-slate-200 tabular-nums shrink-0">
-                {strategies.confidencePct.toFixed(0)}% · {strategies.stakeSplitLabel}
+                {strategies.realisticProbPct.toFixed(1)}% ±{strategies.uncertaintyPct}% ·{' '}
+                {strategies.stakeSplitLabel}
               </span>
             </div>
             <span className="text-[10px] font-mono text-amber-300 shrink-0">
@@ -748,11 +761,33 @@ export default function App() {
               );
             })}
           </div>
+          <div className="flex items-center justify-between text-[10px] text-slate-300 px-0.5">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={splitCountBet && strategies.recommendedBet !== 'NONE'}
+                disabled={strategies.recommendedBet === 'NONE'}
+                onChange={(e) => setSplitCountBet(e.target.checked)}
+                className="accent-emerald-500 h-3 w-3"
+              />
+              <span>
+                {strategies.recommendedBet === 'NONE'
+                  ? 'Sem entrada recomendada (só registo)'
+                  : 'Contar como aposta efetiva'}
+              </span>
+            </label>
+            <span className="font-mono text-slate-400">{analysis.analysisDurationMs.toFixed(1)}ms</span>
+          </div>
           <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={() => {
-                handleAddRound({ outcome: 'P', winningTotal: splitWinningNum, source: 'manual' });
+                handleAddRound({
+                  outcome: 'P',
+                  winningTotal: splitWinningNum,
+                  source: 'manual',
+                  betPlaced: splitCountBet && strategies.recommendedBet !== 'NONE',
+                });
                 setSplitWinningNum(null);
               }}
               className="rounded-md border border-blue-400/50 bg-blue-600/90 py-2 text-xs font-bold text-white active:scale-95"
@@ -762,7 +797,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                handleAddRound({ outcome: 'T', winningTotal: splitWinningNum, source: 'manual' });
+                handleAddRound({
+                  outcome: 'T',
+                  winningTotal: splitWinningNum,
+                  source: 'manual',
+                  betPlaced: splitCountBet && strategies.recommendedBet !== 'NONE',
+                });
                 setSplitWinningNum(null);
               }}
               className="rounded-md border border-amber-400/50 bg-amber-600/90 py-2 text-xs font-bold text-white active:scale-95"
@@ -772,7 +812,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                handleAddRound({ outcome: 'B', winningTotal: splitWinningNum, source: 'manual' });
+                handleAddRound({
+                  outcome: 'B',
+                  winningTotal: splitWinningNum,
+                  source: 'manual',
+                  betPlaced: splitCountBet && strategies.recommendedBet !== 'NONE',
+                });
                 setSplitWinningNum(null);
               }}
               className="rounded-md border border-red-400/50 bg-[#B91C1C] py-2 text-xs font-bold text-white active:scale-95"

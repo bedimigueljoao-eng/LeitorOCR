@@ -222,12 +222,227 @@ function isWhiteGridBackgroundPixel(r: number, g: number, b: number): boolean {
   return s <= 0.22 && v >= 0.72;
 }
 
+function isWhiteGlyphPixel(r: number, g: number, b: number): boolean {
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const lum = (r + g + b) / 3;
+  // Tinta branca brilhante dentro de bola colorida (baixa saturação, alta luminância)
+  return lum >= 182 && maxC >= 195 && maxC - minC <= 64;
+}
+
+const GLYPH_TEMPLATES_5X7: Record<string, string[]> = {
+  '0': ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  '1': ['00100', '01100', '10100', '00100', '00100', '00100', '11111'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['01110', '10000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  // Letras de rejeição para grelhas tipo P/B/T não confundirem com dígitos
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+};
+
+function scoreGlyphPatch(
+  grid: Uint8Array,
+  gw: number,
+  xStart: number,
+  xEnd: number,
+  yStart: number,
+  yEnd: number,
+  candidates: string[]
+): { char: string; score: number } | null {
+  const bw = xEnd - xStart + 1;
+  const bh = yEnd - yStart + 1;
+  if (bw < 2 || bh < 4) return null;
+
+  const sampled = new Float32Array(35);
+  for (let ty = 0; ty < 7; ty++) {
+    const sy0 = yStart + Math.floor((ty * bh) / 7);
+    const sy1 = Math.max(sy0, yStart + Math.floor(((ty + 1) * bh) / 7) - 1);
+    for (let tx = 0; tx < 5; tx++) {
+      const sx0 = xStart + Math.floor((tx * bw) / 5);
+      const sx1 = Math.max(sx0, xStart + Math.floor(((tx + 1) * bw) / 5) - 1);
+      let sum = 0;
+      let cnt = 0;
+      for (let yy = sy0; yy <= sy1; yy++) {
+        for (let xx = sx0; xx <= sx1; xx++) {
+          sum += grid[yy * gw + xx];
+          cnt++;
+        }
+      }
+      sampled[ty * 5 + tx] = cnt > 0 ? (sum / cnt >= 0.36 ? 1 : 0) : 0;
+    }
+  }
+
+  let bestChar = '';
+  let bestScore = -999;
+
+  for (const ch of candidates) {
+    const tpl = GLYPH_TEMPLATES_5X7[ch];
+    let tp = 0;
+    let fp = 0;
+    let fn = 0;
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 5; c++) {
+        const tVal = tpl[r][c] === '1' ? 1 : 0;
+        const sVal = sampled[r * 5 + c];
+        if (tVal === 1 && sVal === 1) tp++;
+        else if (tVal === 0 && sVal === 1) fp++;
+        else if (tVal === 1 && sVal === 0) fn++;
+      }
+    }
+    const union = tp + fp + fn;
+    const iou = union > 0 ? tp / union : 0;
+    if (iou > bestScore) {
+      bestScore = iou;
+      bestChar = ch;
+    }
+  }
+
+  return bestChar ? { char: bestChar, score: bestScore } : null;
+}
+
+/**
+ * Reconhece números brancos (2..12) impressos dentro de uma bola colorida do Bead Plate.
+ * Retorna null se a célula contiver apenas letras (P/B/T) ou baixa nitidez.
+ */
+export function recognizeBeadBallNumber(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number
+): number | null {
+  const cw = x1 - x0 + 1;
+  const ch = y1 - y0 + 1;
+  if (cw < 10 || ch < 10) return null;
+
+  const padX = Math.max(1, Math.floor(cw * 0.04));
+  const padY = Math.max(1, Math.floor(ch * 0.04));
+  const rx0 = Math.max(0, x0 + padX);
+  const rx1 = Math.min(width - 1, x1 - padX);
+  const ry0 = Math.max(0, y0 + padY);
+  const ry1 = Math.min(height - 1, y1 - padY);
+  const rw = rx1 - rx0 + 1;
+  const rh = ry1 - ry0 + 1;
+  if (rw < 7 || rh < 7) return null;
+
+  const mask = new Uint8Array(rw * rh);
+  let whiteCount = 0;
+  let minGX = rw;
+  let maxGX = -1;
+  let minGY = rh;
+  let maxGY = -1;
+
+  for (let y = ry0; y <= ry1; y++) {
+    for (let x = rx0; x <= rx1; x++) {
+      const idx = (y * width + x) * 4;
+      if (isWhiteGlyphPixel(data[idx], data[idx + 1], data[idx + 2])) {
+        const lx = x - rx0;
+        const ly = y - ry0;
+        mask[ly * rw + lx] = 1;
+        whiteCount++;
+        if (lx < minGX) minGX = lx;
+        if (lx > maxGX) maxGX = lx;
+        if (ly < minGY) minGY = ly;
+        if (ly > maxGY) maxGY = ly;
+      }
+    }
+  }
+
+  if (whiteCount < 6 || maxGX <= minGX || maxGY <= minGY) return null;
+  const gw = maxGX - minGX + 1;
+  const gh = maxGY - minGY + 1;
+  if (gh < 5 || gh > rh * 0.92 || gw > rw * 0.95) return null;
+
+  // Projeção vertical para detetar dois dígitos (10, 11, 12)
+  const colCounts = new Array<number>(gw).fill(0);
+  for (let lx = minGX; lx <= maxGX; lx++) {
+    let c = 0;
+    for (let ly = minGY; ly <= maxGY; ly++) {
+      c += mask[ly * rw + lx];
+    }
+    colCounts[lx - minGX] = c;
+  }
+
+  let splitRel = -1;
+  if (gw >= 7 && gw / gh >= 0.68) {
+    let minColVal = 999;
+    const searchStart = Math.max(2, Math.floor(gw * 0.16));
+    const searchEnd = Math.min(gw - 3, Math.floor(gw * 0.68));
+    for (let k = searchStart; k <= searchEnd; k++) {
+      if (colCounts[k] < minColVal) {
+        minColVal = colCounts[k];
+        splitRel = k;
+      }
+    }
+    if (minColVal > Math.max(1, Math.floor(gh * 0.22))) {
+      splitRel = -1;
+    }
+  }
+
+  if (splitRel > 0) {
+    let leftEnd = minGX + splitRel - (colCounts[splitRel] === 0 ? 1 : 0);
+    let rightStart = minGX + splitRel + 1;
+    while (leftEnd > minGX && colCounts[leftEnd - minGX] === 0) leftEnd--;
+    while (rightStart < maxGX && colCounts[rightStart - minGX] === 0) rightStart++;
+    if (leftEnd >= minGX + 1 && maxGX >= rightStart + 1) {
+      const leftRes = scoreGlyphPatch(mask, rw, minGX, leftEnd, minGY, maxGY, ['1', '7', '2']);
+      const rightRes = scoreGlyphPatch(mask, rw, rightStart, maxGX, minGY, maxGY, [
+        '0',
+        '1',
+        '2',
+        '8',
+      ]);
+      if (
+        leftRes &&
+        rightRes &&
+        leftRes.char === '1' &&
+        (rightRes.char === '0' || rightRes.char === '1' || rightRes.char === '2') &&
+        leftRes.score >= 0.36 &&
+        rightRes.score >= 0.38
+      ) {
+        const val = 10 + Number(rightRes.char);
+        if (val >= 10 && val <= 12) return val;
+      }
+    }
+  }
+
+  // Caso especial: '11' colado sem vale fundo mas largo ou estreito duplo
+  const singleRes = scoreGlyphPatch(mask, rw, minGX, maxGX, minGY, maxGY, [
+    '2',
+    '3',
+    '4',
+    '5',
+    '6',
+    '7',
+    '8',
+    '9',
+    'P',
+    'B',
+    'T',
+  ]);
+  if (!singleRes || singleRes.score < 0.42) return null;
+  if (singleRes.char === 'P' || singleRes.char === 'B' || singleRes.char === 'T') {
+    return null;
+  }
+  const num = Number(singleRes.char);
+  return Number.isInteger(num) && num >= 2 && num <= 9 ? num : null;
+}
+
 /**
  * Detetor determinístico offline da grelha Bead Plate (6 linhas) sobre buffer RGBA.
  * 1) Isola âncoras Azuis (P) e Vermelhas (B) para eliminar bordas externas castanhas/douradas
  * 2) Segmenta colunas preenchidas e até 6 linhas da grelha
  * 3) Valida contexto de grelha branca para colunas puramente Tie
- * 4) Retorna células em ordem cronológica (coluna esq->dir, linha topo->base).
+ * 4) Extrai cor (P/B/T) E número branco interno (2..12) em ordem cronológica (esq->dir, topo->base).
  */
 export function scanBacBoBeadPlateCanvasData(
   data: Uint8ClampedArray,
@@ -365,8 +580,8 @@ export function scanBacBoBeadPlateCanvasData(
 
     const colCells: BacBoScannedCell[] = [];
     for (let r = 0; r < rows; r++) {
-      const y0 = Math.max(0, Math.round(gridTop + r * rowH + rowH * 0.16));
-      const y1 = Math.min(height - 1, Math.round(gridTop + (r + 1) * rowH - rowH * 0.16));
+      const y0 = Math.max(0, Math.round(gridTop + r * rowH + rowH * 0.14));
+      const y1 = Math.min(height - 1, Math.round(gridTop + (r + 1) * rowH - rowH * 0.14));
       if (y1 <= y0) continue;
 
       let votesP = 0;
@@ -400,9 +615,10 @@ export function scanBacBoBeadPlateCanvasData(
       if (totalSamples >= 4 && best >= Math.max(3, Math.floor(totalSamples * 0.2))) {
         const outcome: BacBoOutcome =
           votesP === best ? 'P' : votesT === best ? 'T' : 'B';
+        const detectedNumber = recognizeBeadBallNumber(data, width, height, x0, x1, y0, y1);
         colCells.push({
           outcome,
-          total: null,
+          total: detectedNumber,
           row: r,
           col: acceptedColIdx,
         });
