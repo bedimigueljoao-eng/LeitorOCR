@@ -1481,7 +1481,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   Mantenha esta aba aberta e clique em <strong className="text-slate-100">Parear Extensão Agora</strong> (ou cole a URL e o Código no ícone da extensão no Edge).
                 </li>
                 <li>
-                  Abra o <strong className="text-slate-100">Bac Bo Ao Vivo</strong> na Kwanza Bet: posicione o <strong>Leitor 1</strong> (Grelha dos Números), <strong>Leitor 2</strong> (Gráfico de Sequências) e <strong>Leitor 3</strong> (Placar Jogador | Banca), clique em <strong className="text-slate-100">Travar</strong> para apostar livremente e acompanhe o painel flutuante.
+                  Abra o <strong className="text-slate-100">Bac Bo Ao Vivo</strong> na Kwanza Bet: posicione o <strong className="text-amber-300">Leitor Único do Resultado</strong> sobre o placar Jogador | Banca, clique em <strong className="text-slate-100">Travar</strong> para apostar livremente, e use <strong className="text-emerald-300">Print Histórico</strong> na extensão para carregar as bolas anteriores.
                 </li>
               </ol>
             </div>
@@ -1567,15 +1567,10 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-3 font-mono text-xs font-bold tabular-nums shrink-0">
-                <span
-                  className={
-                    bankrollPlan.galeStep > 0 ? 'text-amber-300' : 'text-slate-300'
-                  }
-                >
-                  {bankrollPlan.galeStep === 0
-                    ? 'Passo: G0 (1×)'
-                    : `Passo: G${bankrollPlan.galeStep} (${bankrollPlan.galeMultiplier}×)`}
+                <span className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-cyan-300">
+                  Q-Score {analysis.quantum.qScore.toFixed(1)}/100
                 </span>
+                <span className="text-emerald-300">Aposta Recorrente (1× · Sem Martingale)</span>
                 <span>
                   {strategies.entryGateChecks.filter((g) => g.passed).length}/
                   {strategies.entryGateChecks.length} critérios
@@ -1638,7 +1633,9 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                         Convergência: {strategies.confidencePct}%
                       </span>
                       <span className="text-slate-400">·</span>
-                      <span>{strategies.galeAdvice}</span>
+                      <span className="text-cyan-300 font-semibold">
+                        Aposta Recorrente Fixa (1× · Sem Martingale)
+                      </span>
                     </div>
                     {!strategies.sampleSufficient && (
                       <div className="text-amber-300 text-[11px]">
@@ -1646,8 +1643,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                       </div>
                     )}
                     <div className="text-emerald-300">
-                      Stake Cor ({bankrollPlan.galeStep === 0 ? 'G0' : `G${bankrollPlan.galeStep}`}):{' '}
-                      {bankrollPlan.stakeCor.toFixed(2)} · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
+                      Aposta Recorrente (1×): {bankrollPlan.stakeCor.toFixed(2)} · Proteção Empate ({bankrollConfig.tieProtectionPct}%):{' '}
                       {bankrollPlan.stakeEmpate.toFixed(2)} · Total:{' '}
                       {bankrollPlan.totalRisco.toFixed(2)}
                     </div>
@@ -1680,6 +1676,86 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     {probabilities.modelEstimate.banker.toFixed(1)}%
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* MOTOR QUÂNTICO DE RESSONÂNCIA (SUPERPOSIÇÃO + 1.000 TRAJETÓRIAS PARALELAS + RECORRENTE SEM MARTINGALE) */}
+            <div className="rounded-xl border border-cyan-500/35 bg-gradient-to-br from-[#09121F] via-[#0B0F17] to-[#131126] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-cyan-400 shrink-0" />
+                  <span className="font-display text-xs sm:text-sm font-bold tracking-wide text-cyan-200 uppercase">
+                    Motor Quântico de Ressonância — {analysis.quantum.statusLabel}
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-cyan-300 tabular-nums">
+                  Q-Score: <strong>{analysis.quantum.qScore.toFixed(1)}</strong>/100 · {analysis.quantum.horizonSimulation.trajectories} trajetórias em {analysis.quantum.computeLatencyMs} ms
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px] tabular-nums">
+                <div className="rounded-lg border border-cyan-500/25 bg-[#0B0F17]/90 px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400">Coerência de Fase</div>
+                  <div className="text-sm font-bold text-cyan-300">
+                    {analysis.quantum.phaseCoherencePct.toFixed(1)}%
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/90 px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400">Entropia / Ordem</div>
+                  <div className="text-sm font-bold text-slate-100">
+                    {analysis.quantum.entropyBits.toFixed(2)}b · {analysis.quantum.orderIndexPct.toFixed(0)}%
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/90 px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400">Horizonte 5 Mãos (1×)</div>
+                  <div className="text-sm font-bold text-emerald-400">
+                    {analysis.quantum.horizonSimulation.positiveHorizonPct.toFixed(1)}% pos.
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/90 px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400">Drawdown P95 (Fixa)</div>
+                  <div className="text-sm font-bold text-amber-300">
+                    -{analysis.quantum.horizonSimulation.p95DrawdownUnits.toFixed(2)} un.
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/90 px-2.5 py-2">
+                  <div className="text-[10px] text-slate-400">Kelly 1/4 &amp; Margem</div>
+                  <div className="text-sm font-bold text-blue-300">
+                    {analysis.quantum.quarterKellyStakePct.toFixed(1)}% · Δ{analysis.quantum.avgDiceMargin !== null ? analysis.quantum.avgDiceMargin.toFixed(1) : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Barra de Superposição de Estado |Azul⟩ |Empate⟩ |Vermelho⟩ */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-300">
+                  <span>Vetor de Superposição ({analysis.quantum.markovEdgeLabel})</span>
+                  <span>
+                    |Azul⟩ {analysis.quantum.amplitudes.playerPct.toFixed(1)}% · |Empate⟩ {analysis.quantum.amplitudes.tiePct.toFixed(1)}% · |Vermelho⟩ {analysis.quantum.amplitudes.bankerPct.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-900 border border-slate-800">
+                  <div
+                    className="h-full bg-blue-500 transition-all duration-300"
+                    style={{ width: `${analysis.quantum.amplitudes.playerPct}%` }}
+                  />
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-300"
+                    style={{ width: `${analysis.quantum.amplitudes.tiePct}%` }}
+                  />
+                  <div
+                    className="h-full bg-red-600 transition-all duration-300"
+                    style={{ width: `${analysis.quantum.amplitudes.bankerPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-cyan-100/90 border-t border-cyan-500/20 pt-2">
+                <span>{analysis.quantum.recurrentDirective}</span>
+                <span className="font-mono text-emerald-300">
+                  EV 5 Mãos: {analysis.quantum.horizonSimulation.expectedNetUnits >= 0 ? '+' : ''}
+                  {analysis.quantum.horizonSimulation.expectedNetUnits.toFixed(2)} u
+                </span>
               </div>
             </div>
 
@@ -1964,12 +2040,8 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                   Sessão: {bankrollPlan.lucroSessao >= 0 ? '+' : ''}
                   {bankrollPlan.lucroSessao.toFixed(2)} ({bankrollPlan.lucroSessaoPct.toFixed(1)}%)
                 </span>
-                <span
-                  className={
-                    bankrollPlan.galeStep > 0 ? 'text-amber-300 font-bold' : 'text-slate-300'
-                  }
-                >
-                  Gale: G{bankrollPlan.galeStep} ({bankrollPlan.galeMultiplier}×)
+                <span className="text-emerald-300 font-bold">
+                  Modo: Aposta Recorrente 1× (Sem Martingale)
                 </span>
                 <span className="text-amber-300">
                   Stop Green: {bankrollConfig.stopGreenPct}% ({bankrollPlan.metaStopGreenValor.toFixed(0)})
@@ -1997,20 +2069,6 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {bankrollPlan.galeStep > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeBankrollConfig({
-                        ...bankrollConfig,
-                        galeStep: 0,
-                      })
-                    }
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
-                  >
-                    Voltar p/ G0
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -2222,21 +2280,10 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Gale Máx.</label>
-                    <select
-                      value={bankrollConfig.maxGale}
-                      onChange={(e) =>
-                        onChangeBankrollConfig({
-                          ...bankrollConfig,
-                          maxGale: Number(e.target.value) as 0 | 1 | 2,
-                        })
-                      }
-                      className="w-full rounded border border-slate-700 bg-[#0B0F17] px-2 py-1.5 font-mono text-slate-100"
-                    >
-                      <option value={0}>G0 (Tiro Seco)</option>
-                      <option value={1}>G1 (Máx 1 Gale)</option>
-                      <option value={2}>G2 (Máx 2 Gales)</option>
-                    </select>
+                    <label className="block text-[11px] text-slate-400 mb-1">Gestão de Entrada</label>
+                    <div className="w-full rounded border border-emerald-500/35 bg-emerald-950/20 px-2 py-1.5 font-mono text-xs text-emerald-300 font-semibold">
+                      Recorrente 1× (Sem Martingale)
+                    </div>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">

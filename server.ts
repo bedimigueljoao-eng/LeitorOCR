@@ -14,11 +14,6 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: '20mb' }));
-const edgeBridge = createEdgeBridgeRouter({
-  extensionDir: path.join(__dirname, 'edge-extension'),
-});
-app.use('/api', edgeBridge.router);
-
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
@@ -29,6 +24,99 @@ const ai = process.env.GEMINI_API_KEY
       },
     })
   : null;
+
+async function analyzeBacBoScreenshotImage(imageBase64: string, mimeType?: string) {
+  if (!ai) {
+    throw new Error('GEMINI_API_KEY não configurada no servidor.');
+  }
+  const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+  const resolvedMime = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: {
+      parts: [
+        {
+          inlineData: {
+            mimeType: resolvedMime,
+            data: cleanBase64,
+          },
+        },
+        {
+          text:
+            'Analise esta imagem de resultados anteriores (Bead Plate de 6 linhas) do jogo Bac Bo. ' +
+            'A imagem pode ser um recorte apenas da grelha branca de resultados OU uma captura completa da mesa (neste caso, foque apenas na grelha Bead Plate branca de 6 linhas com bolas sólidas no canto inferior esquerdo e IGNORE os gráficos ocos da direita). ' +
+            'As bolas sólidas têm 3 cores: AZUL = Jogador ("P"), VERMELHO = Banca ("B"), AMARELO/DOURADO/LARANJA = Empate ("T"). ' +
+            'Dentro de cada bola pode haver uma letra ("P", "B", "T") OU um número total de 2 a 12 (se houver apenas letra P/B/T, devolva total: null). ' +
+            'Leia TODAS as bolas completas em ordem cronológica exata do Bac Bo: COLUNA POR COLUNA da esquerda para a direita e, dentro de cada coluna, DE CIMA PARA BAIXO (linhas 1 a 6). ' +
+            'Ignore meias-bolas cortadas mesmo na borda esquerda e ignore quadrados vazios à direita.',
+        },
+      ],
+    },
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          cellsChronological: {
+            type: Type.ARRAY,
+            description: 'Lista ordenada cronologicamente: coluna esquerda->direita, linha topo->base.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                outcome: {
+                  type: Type.STRING,
+                  description: 'P (Azul), B (Vermelho) ou T (Dourado/Empate).',
+                },
+                total: {
+                  type: Type.INTEGER,
+                  description: 'Número dentro da bola (2 a 12), ou null se ilegível.',
+                },
+              },
+            },
+          },
+          notes: {
+            type: Type.STRING,
+            description: 'Resumo curto da leitura em português.',
+          },
+        },
+      },
+    },
+  });
+
+  const rawText = (response.text ?? '{}').trim();
+  const parsed = JSON.parse(rawText);
+  const cells = Array.isArray(parsed.cellsChronological)
+    ? parsed.cellsChronological
+        .filter(
+          (c: unknown): c is { outcome: string; total?: number | null } =>
+            typeof c === 'object' &&
+            c !== null &&
+            'outcome' in c &&
+            ((c as { outcome: string }).outcome === 'P' ||
+              (c as { outcome: string }).outcome === 'B' ||
+              (c as { outcome: string }).outcome === 'T')
+        )
+        .map((c: { outcome: 'P' | 'B' | 'T'; total?: number | null }) => ({
+          outcome: c.outcome,
+          total:
+            typeof c.total === 'number' && Number.isInteger(c.total) && c.total >= 2 && c.total <= 12
+              ? c.total
+              : null,
+        }))
+    : [];
+
+  return {
+    cellsChronological: cells,
+    notes: typeof parsed.notes === 'string' ? parsed.notes : 'Leitura concluída.',
+  };
+}
+
+const edgeBridge = createEdgeBridgeRouter({
+  extensionDir: path.join(__dirname, 'edge-extension'),
+  analyzeHistoryPrint: ai ? analyzeBacBoScreenshotImage : undefined,
+});
+app.use('/api', edgeBridge.router);
 
 app.post('/api/analyze-screenshot', async (req, res) => {
   if (!ai) {
@@ -155,88 +243,9 @@ app.post('/api/analyze-bacbo-screenshot', async (req, res) => {
     return;
   }
 
-  const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-  const resolvedMime = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: resolvedMime,
-              data: cleanBase64,
-            },
-          },
-          {
-            text:
-              'Analise esta imagem de resultados anteriores (Bead Plate de 6 linhas) do jogo Bac Bo. ' +
-              'A imagem pode ser um recorte apenas da grelha branca de resultados OU uma captura completa da mesa (neste caso, foque apenas na grelha Bead Plate branca de 6 linhas com bolas sólidas no canto inferior esquerdo e IGNORE os gráficos ocos da direita). ' +
-              'As bolas sólidas têm 3 cores: AZUL = Jogador ("P"), VERMELHO = Banca ("B"), AMARELO/DOURADO/LARANJA = Empate ("T"). ' +
-              'Dentro de cada bola pode haver uma letra ("P", "B", "T") OU um número total de 2 a 12 (se houver apenas letra P/B/T, devolva total: null). ' +
-              'Leia TODAS as bolas completas em ordem cronológica exata do Bac Bo: COLUNA POR COLUNA da esquerda para a direita e, dentro de cada coluna, DE CIMA PARA BAIXO (linhas 1 a 6). ' +
-              'Ignore meias-bolas cortadas mesmo na borda esquerda e ignore quadrados vazios à direita.',
-          },
-        ],
-      },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            cellsChronological: {
-              type: Type.ARRAY,
-              description: 'Lista ordenada cronologicamente: coluna esquerda->direita, linha topo->base.',
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  outcome: {
-                    type: Type.STRING,
-                    description: 'P (Azul), B (Vermelho) ou T (Dourado/Empate).',
-                  },
-                  total: {
-                    type: Type.INTEGER,
-                    description: 'Número dentro da bola (2 a 12), ou null se ilegível.',
-                  },
-                },
-              },
-            },
-            notes: {
-              type: Type.STRING,
-              description: 'Resumo curto da leitura em português.',
-            },
-          },
-        },
-      },
-    });
-
-    const rawText = (response.text ?? '{}').trim();
-    const parsed = JSON.parse(rawText);
-    const cells = Array.isArray(parsed.cellsChronological)
-      ? parsed.cellsChronological
-          .filter(
-            (c: unknown): c is { outcome: string; total?: number | null } =>
-              typeof c === 'object' &&
-              c !== null &&
-              'outcome' in c &&
-              ((c as { outcome: string }).outcome === 'P' ||
-                (c as { outcome: string }).outcome === 'B' ||
-                (c as { outcome: string }).outcome === 'T')
-          )
-          .map((c: { outcome: 'P' | 'B' | 'T'; total?: number | null }) => ({
-            outcome: c.outcome,
-            total:
-              typeof c.total === 'number' && Number.isInteger(c.total) && c.total >= 2 && c.total <= 12
-                ? c.total
-                : null,
-          }))
-      : [];
-
-    res.json({
-      cellsChronological: cells,
-      notes: typeof parsed.notes === 'string' ? parsed.notes : 'Leitura concluída.',
-    });
+    const result = await analyzeBacBoScreenshotImage(imageBase64, mimeType);
+    res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro ao analisar Bead Plate.';
     res.status(500).json({ error: message });

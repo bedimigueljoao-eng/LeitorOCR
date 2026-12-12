@@ -216,14 +216,13 @@ export default function App() {
     () =>
       analyzeBacBoEngine(rounds, null, {
         corteMinimoPct: bankrollConfig.corteMinimoPct,
-        maxGale: bankrollConfig.maxGale,
+        maxGale: 0,
         tieProtectionPct: bankrollConfig.tieProtectionPct,
         persistentMemory,
       }),
     [
       rounds,
       bankrollConfig.corteMinimoPct,
-      bankrollConfig.maxGale,
       bankrollConfig.tieProtectionPct,
       persistentMemory,
     ]
@@ -617,6 +616,8 @@ export default function App() {
         blockedReason: strategies.blockedReason,
         stakeSplitLabel: strategies.stakeSplitLabel,
         analysisDurationMs: analysis.analysisDurationMs,
+        qScore: analysis.quantum.qScore,
+        quantumStateLabel: analysis.quantum.statusLabel,
       },
       stats: {
         totalEvaluated: statistics.livePredictions.suggestions,
@@ -655,7 +656,7 @@ export default function App() {
           const built = buildPreSessionBacBoRounds(ev.items, roundsRef.current, 'replace');
           edgeHandlersRef.current.importRounds(built, { replace: true });
           setEdgeLastEventSummary(
-            `Histórico L1 sincronizado (${built.length} jogadas${
+            `Histórico (Print) sincronizado (${built.length} jogadas${
               ev.sequenceHints?.summary ? ` · ${ev.sequenceHints.summary}` : ''
             })`
           );

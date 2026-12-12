@@ -228,8 +228,8 @@ document.addEventListener('DOMContentLoaded', function () {
       var detail = document.createElement('span');
       detail.className = 'orig-note';
       detail.textContent =
-        (diag.reader3Source ? 'L3:' + diag.reader3Source.toUpperCase() : item.sourceMode) +
-        (diag.reader1Count ? ' · L1:' + diag.reader1Count : '') +
+        (diag.reader3Source ? 'Leitor:' + diag.reader3Source.toUpperCase() : item.sourceMode) +
+        (diag.reader1Count ? ' · Print:' + diag.reader1Count : '') +
         (item.correctionNote ? ' · ' + item.correctionNote : '');
       tdOrigin.appendChild(detail);
       tr.appendChild(tdOrigin);

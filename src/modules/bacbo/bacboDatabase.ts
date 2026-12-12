@@ -26,7 +26,7 @@ export const DEFAULT_BANKROLL_CONFIG: BacBoBankrollConfig = {
   corteMinimoPct: 64,
   stopGreenPct: 5,
   stopLossPct: 15,
-  maxGale: 1,
+  maxGale: 0,
   galeStep: 0,
   operandoGordura: false,
   autoGordura: true,
@@ -368,16 +368,8 @@ export function loadBankrollConfigSync(): BacBoBankrollConfig {
         parsed.stopLossPct <= 50
           ? parsed.stopLossPct
           : DEFAULT_BANKROLL_CONFIG.stopLossPct,
-      maxGale: parsed.maxGale === 0 || parsed.maxGale === 1 || parsed.maxGale === 2 ? parsed.maxGale : 1,
-      galeStep:
-        parsed.galeStep === 0 || parsed.galeStep === 1 || parsed.galeStep === 2
-          ? Math.min(
-              parsed.galeStep,
-              parsed.maxGale === 0 || parsed.maxGale === 1 || parsed.maxGale === 2
-                ? parsed.maxGale
-                : 1
-            ) as 0 | 1 | 2
-          : 0,
+      maxGale: 0,
+      galeStep: 0,
       operandoGordura: Boolean(parsed.operandoGordura),
       autoGordura: parsed.autoGordura !== false,
     };

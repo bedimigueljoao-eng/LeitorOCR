@@ -2,6 +2,7 @@ import { buildBeadPlate } from './bacboHistory';
 import { analyzeDerivedRoads } from './derivedRoads';
 import { computeCalibratedProbabilities, runLearningEngine } from './learningEngine';
 import { analyzePatterns } from './patternEngine';
+import { runQuantumResonanceEngine } from './quantumEngine';
 import { computeBacBoStatistics } from './statisticsEngine';
 import { runStrategyEngineDetailed } from './strategyEngine';
 import { analyzeStreaks } from './streakEngine';
@@ -24,6 +25,7 @@ export * from './tieAnalyzer';
 export * from './strategyEngine';
 export * from './learningEngine';
 export * from './statisticsEngine';
+export * from './quantumEngine';
 export * from './bacboTests';
 
 export function analyzeBacBoEngine(
@@ -57,6 +59,14 @@ export function analyzeBacBoEngine(
     detailedStrategies.roundEvaluations
   );
   const probabilities = computeCalibratedProbabilities(rounds, strategies, previousProbs);
+  const quantum = runQuantumResonanceEngine(
+    rounds,
+    derivedRoads,
+    strategies,
+    probabilities,
+    learning,
+    options?.tieProtectionPct ?? 10
+  );
 
   const streakLabel = streaks.currentSide
     ? `${streaks.currentLength}x ${
@@ -117,6 +127,7 @@ export function analyzeBacBoEngine(
     learning,
     statistics,
     probabilities,
+    quantum,
     currentSnapshot,
     analysisDurationMs,
   };

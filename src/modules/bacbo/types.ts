@@ -526,6 +526,41 @@ export interface ProbabilityBreakdown {
   sampleQualityNote: string;
 }
 
+export type QuantumStateStatus =
+  | 'COERENTE_CRISTALINO'
+  | 'INTERFERENCIA_CONSTRUTIVA'
+  | 'SUPERPOSICAO_INSTAVEL'
+  | 'COLAPSO_RUIDO';
+
+export interface QuantumHorizonSimulation {
+  trajectories: number;
+  horizonHands: number;
+  positiveHorizonPct: number;
+  expectedNetUnits: number;
+  p95DrawdownUnits: number;
+  flatStakeLabel: string;
+}
+
+export interface QuantumResonanceReport {
+  qScore: number; // 0..100
+  status: QuantumStateStatus;
+  statusLabel: string;
+  phaseCoherencePct: number; // 0..100
+  entropyBits: number; // 0..1.585
+  orderIndexPct: number; // 0..100 (1 - entropia normalizada)
+  markovEdgeLabel: string;
+  avgDiceMargin: number | null;
+  quarterKellyStakePct: number;
+  amplitudes: {
+    playerPct: number;
+    tiePct: number;
+    bankerPct: number;
+  };
+  horizonSimulation: QuantumHorizonSimulation;
+  recurrentDirective: string;
+  computeLatencyMs: number;
+}
+
 export interface BacBoEngineAnalysis {
   totalRounds: number;
   lastOutcome: BacBoOutcome | null;
@@ -538,6 +573,7 @@ export interface BacBoEngineAnalysis {
   learning: LearningReport;
   statistics: StatisticsReport;
   probabilities: ProbabilityBreakdown;
+  quantum: QuantumResonanceReport;
   currentSnapshot: BacBoPredictionSnapshot;
   analysisDurationMs: number;
 }
@@ -611,6 +647,8 @@ export interface EdgeAppSyncSnapshot {
     blockedReason: string | null;
     stakeSplitLabel: string;
     analysisDurationMs: number;
+    qScore?: number;
+    quantumStateLabel?: string;
   };
   stats: {
     totalEvaluated: number;

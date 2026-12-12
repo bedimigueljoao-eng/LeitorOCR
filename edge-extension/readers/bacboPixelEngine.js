@@ -60,7 +60,7 @@
     var maxC = Math.max(r, g, b);
     var minC = Math.min(r, g, b);
     var lum = (r + g + b) / 3;
-    return lum >= 182 && maxC >= 195 && maxC - minC <= 68;
+    return lum >= 158 && maxC >= 170 && maxC - minC <= 74;
   }
 
   function scoreGlyphPatch(data, width, gx0, gy0, gx1, gy1, keys) {
@@ -191,10 +191,22 @@
   }
 
   function recognizeRegionNumber2to12(data, width, height, x0, x1, y0, y1, allowLetters) {
-    var segs = findGlyphSegments(data, width, height, x0, x1, y0, y1, 0.15);
+    var segs = findGlyphSegments(data, width, height, x0, x1, y0, y1, 0.14);
     if (segs.length === 0) return { number: null, letter: null, confidence: 0 };
 
-    // Keep up to 2 tallest/central segments if noise at edges
+    // Remove tiny pips/sparkles compared to tallest glyph (e.g. dice pips beside main score)
+    var maxSegH = 0;
+    for (var mi = 0; mi < segs.length; mi++) {
+      var sh = segs[mi].y1 - segs[mi].y0 + 1;
+      if (sh > maxSegH) maxSegH = sh;
+    }
+    var filteredSegs = segs.filter(function (s) {
+      var h = s.y1 - s.y0 + 1;
+      return h >= Math.max(4, Math.floor(maxSegH * 0.52));
+    });
+    if (filteredSegs.length > 0) segs = filteredSegs;
+
+    // Keep up to 2 tallest/most prominent segments
     if (segs.length > 2) {
       segs = segs
         .slice()
@@ -592,41 +604,52 @@
       };
     }
 
-    // Divide Leitor 3 em metade esquerda (Jogador / Azul) e metade direita (Banca / Vermelho)
-    var midX = Math.floor(width / 2);
-    var leftZone = {
-      x0: Math.floor(width * 0.04),
-      x1: Math.max(8, Math.floor(midX - width * 0.08)),
-      y0: Math.floor(height * 0.08),
-      y1: Math.floor(height * 0.78),
-    };
-    var rightZone = {
-      x0: Math.min(width - 8, Math.floor(midX + width * 0.08)),
-      x1: Math.floor(width * 0.96),
-      y0: Math.floor(height * 0.08),
-      y1: Math.floor(height * 0.78),
-    };
+    // Multi-band ROI scan on Left (Jogador) and Right (Banca):
+    // Band A avoids outer dice icons, center gold circle text, and bottom "JOGADOR/BANCA" label.
+    // Band B covers full-half box when user crops tightly around just the digits.
+    var bands = [
+      {
+        lx0: Math.floor(width * 0.10),
+        lx1: Math.max(8, Math.floor(width * 0.39)),
+        rx0: Math.min(width - 8, Math.floor(width * 0.61)),
+        rx1: Math.floor(width * 0.90),
+        y0: Math.floor(height * 0.10),
+        y1: Math.floor(height * 0.68),
+      },
+      {
+        lx0: Math.floor(width * 0.04),
+        lx1: Math.max(8, Math.floor(width * 0.44)),
+        rx0: Math.min(width - 8, Math.floor(width * 0.56)),
+        rx1: Math.floor(width * 0.96),
+        y0: Math.floor(height * 0.08),
+        y1: Math.floor(height * 0.78),
+      },
+    ];
 
-    var pRec = recognizeRegionNumber2to12(
-      data,
-      width,
-      height,
-      leftZone.x0,
-      leftZone.x1,
-      leftZone.y0,
-      leftZone.y1,
-      false
-    );
-    var bRec = recognizeRegionNumber2to12(
-      data,
-      width,
-      height,
-      rightZone.x0,
-      rightZone.x1,
-      rightZone.y0,
-      rightZone.y1,
-      false
-    );
+    var bestPRec = { number: null, letter: null, confidence: 0 };
+    var bestBRec = { number: null, letter: null, confidence: 0 };
+    var bestBothScore = -1;
+
+    for (var bi = 0; bi < bands.length; bi++) {
+      var b = bands[bi];
+      var pTry = recognizeRegionNumber2to12(data, width, height, b.lx0, b.lx1, b.y0, b.y1, false);
+      var bTry = recognizeRegionNumber2to12(data, width, height, b.rx0, b.rx1, b.y0, b.y1, false);
+
+      if (pTry.number !== null && bTry.number !== null) {
+        var combinedScore = pTry.confidence + bTry.confidence + (bi === 0 ? 0.04 : 0);
+        if (combinedScore > bestBothScore) {
+          bestBothScore = combinedScore;
+          bestPRec = pTry;
+          bestBRec = bTry;
+        }
+      } else if (bestBothScore < 0) {
+        if (pTry.number !== null && pTry.confidence > bestPRec.confidence) bestPRec = pTry;
+        if (bTry.number !== null && bTry.confidence > bestBRec.confidence) bestBRec = bTry;
+      }
+    }
+
+    var pRec = bestPRec;
+    var bRec = bestBRec;
 
     if (pRec.number === null && bRec.number === null) {
       return {
@@ -661,7 +684,7 @@
     var winningTotal =
       outcome === 'P' ? pRec.number : outcome === 'B' ? bRec.number : pRec.number;
     var minConf = Math.min(pRec.confidence, bRec.confidence);
-    var dubious = minConf < 0.54;
+    var dubious = minConf < 0.5;
 
     return {
       state: 'DETECTED',
@@ -678,12 +701,54 @@
     };
   }
 
+  function cropRegionRgba(data, width, height, leftPct, topPct, widthPct, heightPct) {
+    var sx = Math.max(0, Math.floor((leftPct / 100) * width));
+    var sy = Math.max(0, Math.floor((topPct / 100) * height));
+    var sw = Math.max(24, Math.floor((widthPct / 100) * width));
+    var sh = Math.max(24, Math.floor((heightPct / 100) * height));
+    if (sx + sw > width) sw = Math.max(16, width - sx);
+    if (sy + sh > height) sh = Math.max(16, height - sy);
+    var out = new Uint8ClampedArray(sw * sh * 4);
+    for (var y = 0; y < sh; y++) {
+      var srcOff = ((sy + y) * width + sx) * 4;
+      var dstOff = y * sw * 4;
+      out.set(data.subarray(srcOff, srcOff + sw * 4), dstOff);
+    }
+    return { data: out, width: sw, height: sh };
+  }
+
+  /**
+   * Scanner para Print do Histórico (aceita recorte direto OU captura completa da mesa)
+   */
+  function scanHistoryPrintAuto(data, width, height) {
+    var best = scanReader1BeadPlate(data, width, height, null);
+    if (width >= 600 && height >= 360) {
+      var zones = [
+        { l: 12, t: 72, w: 28, h: 20 },
+        { l: 10, t: 68, w: 34, h: 26 },
+        { l: 2, t: 62, w: 46, h: 35 },
+      ];
+      for (var zi = 0; zi < zones.length; zi++) {
+        var z = zones[zi];
+        var cropped = cropRegionRgba(data, width, height, z.l, z.t, z.w, z.h);
+        var candidate = scanReader1BeadPlate(cropped.data, cropped.width, cropped.height, null);
+        var bestScore = best.items.length * (0.4 + best.confidence);
+        var candScore = candidate.items.length * (0.4 + candidate.confidence);
+        if (candidate.items.length >= 6 && candScore > bestScore) {
+          best = candidate;
+        }
+      }
+    }
+    return best;
+  }
+
   var api = {
     rgbToHsv: rgbToHsv,
     classifyBacBoPixelHsv: classifyBacBoPixelHsv,
     scanReader1BeadPlate: scanReader1BeadPlate,
     scanReader2Sequences: scanReader2Sequences,
     scanReader3RoundResult: scanReader3RoundResult,
+    scanHistoryPrintAuto: scanHistoryPrintAuto,
     recognizeRegionNumber2to12: recognizeRegionNumber2to12,
   };
 

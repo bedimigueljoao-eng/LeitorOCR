@@ -322,9 +322,18 @@ export function buildZipBufferFromDirectory(rootDir: string): Buffer {
   return Buffer.concat([...localParts, ...centralParts, eocd]);
 }
 
+export interface BacBoScreenshotCell {
+  outcome: BacBoOutcome;
+  total: number | null;
+}
+
 export function createEdgeBridgeRouter(options?: {
   extensionDir?: string;
   tokenOverride?: string;
+  analyzeHistoryPrint?: (
+    imageBase64: string,
+    mimeType?: string
+  ) => Promise<{ cellsChronological: BacBoScreenshotCell[]; notes: string }>;
 }) {
   const router = express.Router();
   const bridgeToken =
@@ -570,6 +579,44 @@ export function createEdgeBridgeRouter(options?: {
       lastIngestSummary: state.lastIngestSummary,
       snapshot: state.appSnapshot,
     });
+  });
+
+  // Extension sends a History Print (table screenshot or uploaded image) for Gemini Bead Plate OCR
+  router.post('/edge-bridge/analyze-history-print', async (req, res) => {
+    if (!requireBridgeAuth(req, res)) return;
+    const { imageBase64, mimeType } = (req.body || {}) as {
+      imageBase64?: unknown;
+      mimeType?: unknown;
+    };
+    if (typeof imageBase64 !== 'string' || !imageBase64.trim()) {
+      res.status(400).json({ error: 'Imagem do Print em base64 é obrigatória.' });
+      return;
+    }
+    if (!options?.analyzeHistoryPrint) {
+      res.status(503).json({
+        error: 'OCR Gemini indisponível no servidor; usando leitor visual local.',
+        fallbackSuggested: true,
+      });
+      return;
+    }
+    try {
+      const result = await options.analyzeHistoryPrint(
+        imageBase64,
+        typeof mimeType === 'string' ? mimeType : 'image/png'
+      );
+      res.json({
+        ok: true,
+        source: 'gemini',
+        cellsChronological: result.cellsChronological,
+        notes: result.notes,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao analisar Print.';
+      res.status(502).json({
+        error: msg,
+        fallbackSuggested: true,
+      });
+    }
   });
 
   // 1-click ZIP download of /edge-extension for Microsoft Edge Developer Mode

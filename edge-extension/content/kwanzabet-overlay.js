@@ -27,19 +27,17 @@
     return 'Aguardando';
   }
 
+  var DEFAULT_RESULT_RECT = { leftPct: 33.0, topPct: 78.5, widthPct: 26.5, heightPct: 12.8 };
+
   var state = {
     config: {
-      appUrl: 'http://localhost:3000',
+      appUrl: '',
       bridgeToken: '',
       autoMode: true,
       overlayVisible: true,
       readersVisible: true,
       readersLocked: false,
-      readersRects: {
-        reader1: { leftPct: 14.5, topPct: 75.5, widthPct: 21.5, heightPct: 14.5 },
-        reader2: { leftPct: 53.0, topPct: 75.5, widthPct: 23.5, heightPct: 14.5 },
-        reader3: { leftPct: 36.2, topPct: 75.5, widthPct: 16.6, heightPct: 14.5 },
-      },
+      resultRect: Object.assign({}, DEFAULT_RESULT_RECT),
       panelPos: { rightPx: 18, topPx: 84 },
     },
     minimized: false,
@@ -52,28 +50,27 @@
       bankerTotal: null,
       outcome: null,
       winningTotal: null,
+      confidence: 0,
+      source: '—',
       statusText: 'Aguardando primeira leitura...',
       dubious: false,
       dubiousReason: null,
-      plateCount: 0,
-      seqSummary: '—',
+      printStatus: 'Sem print enviado nesta sessão.',
+      printCount: 0,
     },
     appState: null,
     bridgeError: null,
-    // Anti-duplicação & deteção de nova rodada
     roundClearedSinceLastCommit: true,
     lastCommittedKey: '',
     lastCommittedAt: 0,
-    lastPlateCount: 0,
-    lastPlateTailSig: '',
     pendingCandidateKey: '',
     pendingCandidateCount: 0,
     pendingRoundPayload: null,
-    initialHistorySent: false,
     isScanning: false,
+    isProcessingPrint: false,
   };
 
-  // Host Shadow DOM (isolado do CSS da Kwanzabet)
+  // Host Shadow DOM isolado
   var host = document.createElement('div');
   host.id = 'roletavision-edge-host';
   host.style.cssText = 'all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;';
@@ -85,25 +82,19 @@
   styleTag.textContent = [
     ':host { all: initial; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: #F1F5F9; }',
     '* { box-sizing: border-box; }',
-    '.rv-reader { position: fixed; pointer-events: auto; border-radius: 8px; background: rgba(11, 15, 23, 0.08); transition: opacity 150ms ease; user-select: none; }',
+    '.rv-reader { position: fixed; pointer-events: auto; border-radius: 8px; background: rgba(11, 15, 23, 0.06); border: 2px dashed #F59E0B; box-shadow: inset 0 0 0 1px rgba(245,158,11,0.28); transition: opacity 150ms ease; user-select: none; }',
     '.rv-reader.locked { pointer-events: none; background: transparent; }',
     '.rv-reader.hidden { display: none; }',
-    '.rv-reader-1 { border: 2px dashed #3B82F6; box-shadow: inset 0 0 0 1px rgba(59,130,246,0.25); }',
-    '.rv-reader-2 { border: 2px dashed #8B5CF6; box-shadow: inset 0 0 0 1px rgba(139,92,246,0.25); }',
-    '.rv-reader-3 { border: 2px dashed #F59E0B; box-shadow: inset 0 0 0 1px rgba(245,158,11,0.25); }',
-    '.rv-reader-bar { position: absolute; top: -22px; left: 0; display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px 6px 0 0; font-size: 10px; font-weight: 700; letter-spacing: 0.03em; color: #FFFFFF; cursor: move; white-space: nowrap; }',
-    '.rv-reader-1 .rv-reader-bar { background: #1D4ED8; }',
-    '.rv-reader-2 .rv-reader-bar { background: #6D28D9; }',
-    '.rv-reader-3 .rv-reader-bar { background: #B45309; }',
+    '.rv-reader-bar { position: absolute; top: -22px; left: 0; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 6px 6px 0 0; font-size: 10px; font-weight: 700; letter-spacing: 0.03em; color: #FFFFFF; background: #B45309; cursor: move; white-space: nowrap; }',
     '.rv-reader-split { position: absolute; top: 8%; bottom: 8%; left: 50%; border-left: 1px dashed rgba(245,158,11,0.75); pointer-events: none; }',
-    '.rv-reader-split-lbl { position: absolute; bottom: 2px; font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px; background: rgba(11,15,23,0.78); pointer-events: none; }',
+    '.rv-reader-split-lbl { position: absolute; bottom: 2px; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(11,15,23,0.82); pointer-events: none; }',
     '.rv-reader-split-l { left: 6px; color: #93C5FD; }',
     '.rv-reader-split-r { right: 6px; color: #FCA5A5; }',
     '.rv-resize { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; border-radius: 3px; background: #F8FAFC; border: 2px solid #0B0F17; cursor: nwse-resize; }',
     '.rv-reader.locked .rv-resize, .rv-reader.locked .rv-reader-bar { opacity: 0.72; }',
-    '.rv-panel { position: fixed; width: 320px; pointer-events: auto; background: rgba(11, 15, 23, 0.94); backdrop-filter: blur(10px); border: 1px solid #1E293B; border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.55); overflow: hidden; font-size: 12px; color: #E2E8F0; }',
+    '.rv-panel { position: fixed; width: 326px; pointer-events: auto; background: rgba(11, 15, 23, 0.95); backdrop-filter: blur(10px); border: 1px solid #1E293B; border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.58); overflow: hidden; font-size: 12px; color: #E2E8F0; }',
     '.rv-panel.hidden { display: none; }',
-    '.rv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; background: #131924; border-bottom: 1px solid #1E293B; cursor: move; user-select: none; }',
+    '.rv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 11px; background: #131924; border-bottom: 1px solid #1E293B; cursor: move; user-select: none; }',
     '.rv-title { font-size: 12px; font-weight: 700; color: #F8FAFC; display: flex; align-items: center; gap: 6px; }',
     '.rv-dot { width: 8px; height: 8px; border-radius: 999px; background: #10B981; flex-shrink: 0; }',
     '.rv-dot.off { background: #F59E0B; }',
@@ -112,14 +103,17 @@
     '.rv-btn-mini { border: 1px solid #334155; background: #0B0F17; color: #CBD5E1; border-radius: 6px; padding: 3px 7px; font-size: 10px; font-weight: 600; cursor: pointer; }',
     '.rv-btn-mini:hover { background: #1E293B; color: #FFFFFF; }',
     '.rv-btn-mini.on { border-color: rgba(16,185,129,0.6); background: rgba(16,185,129,0.18); color: #6EE7B7; }',
-    '.rv-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; max-height: 78vh; overflow-y: auto; }',
-    '.rv-card { border: 1px solid #1E293B; background: #131924; border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 4px; }',
+    '.rv-btn-mini.amber { border-color: rgba(245,158,11,0.55); background: rgba(180,83,9,0.22); color: #FCD34D; }',
+    '.rv-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; max-height: 80vh; overflow-y: auto; }',
+    '.rv-card { border: 1px solid #1E293B; background: #131924; border-radius: 8px; padding: 8px 9px; display: flex; flex-direction: column; gap: 5px; }',
     '.rv-card.go { border-color: rgba(16,185,129,0.6); background: rgba(6,78,59,0.28); }',
     '.rv-card.wait { border-color: rgba(245,158,11,0.45); background: rgba(120,53,15,0.22); }',
     '.rv-card.dubious { border-color: rgba(239,68,68,0.65); background: rgba(127,29,29,0.25); }',
     '.rv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
     '.rv-lbl { font-size: 10px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.04em; }',
     '.rv-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; font-weight: 700; color: #F8FAFC; }',
+    '.rv-preview-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid #1E293B; padding-top: 5px; margin-top: 2px; }',
+    '.rv-preview-canvas { width: 108px; height: 34px; border-radius: 4px; border: 1px solid #334155; background: #0B0F17; object-fit: contain; }',
     '.rv-pred-badge { display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 800; letter-spacing: 0.02em; }',
     '.rv-b-p { background: #2563EB; color: #FFFFFF; }',
     '.rv-b-b { background: #B91C1C; color: #FFFFFF; }',
@@ -139,26 +133,28 @@
     '.rv-btn-p { background: #2563EB; border-color: #60A5FA; }',
     '.rv-btn-t { background: #D97706; border-color: #FBBF24; }',
     '.rv-btn-b { background: #B91C1C; border-color: #F87171; }',
-    '.rv-btn-emerald { background: #10B981; border-color: #34D399; color: #022C22; }',
-    '.rv-tools { display: flex; flex-wrap: wrap; gap: 5px; }',
+    '.rv-tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }',
     '.rv-input { width: 52px; border: 1px solid #334155; background: #0B0F17; color: #F8FAFC; border-radius: 5px; padding: 3px 6px; font-family: ui-monospace, monospace; font-size: 11px; }',
     '.rv-select { flex: 1; border: 1px solid #334155; background: #0B0F17; color: #F8FAFC; border-radius: 5px; padding: 4px 6px; font-size: 10px; }',
     '.rv-log-list { display: flex; flex-direction: column; gap: 3px; max-height: 116px; overflow-y: auto; margin-top: 4px; }',
     '.rv-log-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; border: 1px solid #1E293B; background: #0B0F17; border-radius: 5px; padding: 3px 6px; font-family: ui-monospace, monospace; font-size: 10px; }',
     '.rv-note { font-size: 10px; color: #94A3B8; line-height: 1.35; }',
-    '.rv-err-txt { font-size: 10px; color: #FCA5A5; }',
+    '.rv-err-txt { font-size: 10px; color: #FCD34D; line-height: 1.35; }',
   ].join('\n');
   shadow.appendChild(styleTag);
 
   // ============================================================================
-  // 3 LEITORES POSICIONÁVEIS (L1: Números, L2: Sequências, L3: Placar da Rodada)
+  // LEITOR ÚNICO DO RESULTADO (Posicionável & Redimensionável sobre JOGADOR | BANCA)
   // ============================================================================
-  var readerNodes = {};
-  var readerMeta = [
-    { id: 'reader1', cls: 'rv-reader rv-reader-1', label: 'LEITOR 1 · GRÁFICO DOS NÚMEROS' },
-    { id: 'reader2', cls: 'rv-reader rv-reader-2', label: 'LEITOR 2 · GRÁFICO DE SEQUÊNCIAS' },
-    { id: 'reader3', cls: 'rv-reader rv-reader-3', label: 'LEITOR 3 · RESULTADO DA RODADA' },
-  ];
+  var resultReaderBox = el('div', 'rv-reader');
+  var readerBar = el('div', 'rv-reader-bar', 'LEITOR DO RESULTADO · JOGADOR | BANCA');
+  var resizeHandle = el('div', 'rv-resize');
+  resultReaderBox.appendChild(readerBar);
+  resultReaderBox.appendChild(resizeHandle);
+  resultReaderBox.appendChild(el('div', 'rv-reader-split'));
+  resultReaderBox.appendChild(el('span', 'rv-reader-split-lbl rv-reader-split-l', 'JOGADOR'));
+  resultReaderBox.appendChild(el('span', 'rv-reader-split-lbl rv-reader-split-r', 'BANCA'));
+  shadow.appendChild(resultReaderBox);
 
   function applyReaderRectStyle(node, rectPct) {
     node.style.left = rectPct.leftPct + '%';
@@ -167,98 +163,74 @@
     node.style.height = rectPct.heightPct + '%';
   }
 
-  function makeReaderBox(meta) {
-    var box = el('div', meta.cls);
-    var bar = el('div', 'rv-reader-bar', meta.label);
-    var resizeHandle = el('div', 'rv-resize');
-    box.appendChild(bar);
-    box.appendChild(resizeHandle);
+  readerBar.addEventListener('mousedown', function (e) {
+    if (state.config.readersLocked) return;
+    e.preventDefault();
+    var startX = e.clientX;
+    var startY = e.clientY;
+    var orig = Object.assign({}, state.config.resultRect);
+    var vw = Math.max(320, window.innerWidth);
+    var vh = Math.max(240, window.innerHeight);
 
-    if (meta.id === 'reader3') {
-      box.appendChild(el('div', 'rv-reader-split'));
-      box.appendChild(el('span', 'rv-reader-split-lbl rv-reader-split-l', 'JOGADOR'));
-      box.appendChild(el('span', 'rv-reader-split-lbl rv-reader-split-r', 'BANCA'));
+    function onMove(ev) {
+      var dxPct = ((ev.clientX - startX) / vw) * 100;
+      var dyPct = ((ev.clientY - startY) / vh) * 100;
+      var nextLeft = Math.max(0, Math.min(100 - orig.widthPct, orig.leftPct + dxPct));
+      var nextTop = Math.max(3, Math.min(100 - orig.heightPct, orig.topPct + dyPct));
+      state.config.resultRect = Object.assign({}, orig, {
+        leftPct: Number(nextLeft.toFixed(2)),
+        topPct: Number(nextTop.toFixed(2)),
+      });
+      applyReaderRectStyle(resultReaderBox, state.config.resultRect);
     }
 
-    // Drag move
-    bar.addEventListener('mousedown', function (e) {
-      if (state.config.readersLocked) return;
-      e.preventDefault();
-      var startX = e.clientX;
-      var startY = e.clientY;
-      var orig = state.config.readersRects[meta.id];
-      var vw = Math.max(320, window.innerWidth);
-      var vh = Math.max(240, window.innerHeight);
+    function onUp() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      chrome.runtime.sendMessage({
+        type: 'SAVE_BRIDGE_CONFIG',
+        config: { resultRect: state.config.resultRect },
+      });
+    }
 
-      function onMove(ev) {
-        var dxPct = ((ev.clientX - startX) / vw) * 100;
-        var dyPct = ((ev.clientY - startY) / vh) * 100;
-        var nextLeft = Math.max(0, Math.min(100 - orig.widthPct, orig.leftPct + dxPct));
-        var nextTop = Math.max(3, Math.min(100 - orig.heightPct, orig.topPct + dyPct));
-        state.config.readersRects[meta.id] = Object.assign({}, orig, {
-          leftPct: Number(nextLeft.toFixed(2)),
-          topPct: Number(nextTop.toFixed(2)),
-        });
-        applyReaderRectStyle(box, state.config.readersRects[meta.id]);
-      }
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
 
-      function onUp() {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        chrome.runtime.sendMessage({
-          type: 'SAVE_BRIDGE_CONFIG',
-          config: { readersRects: state.config.readersRects },
-        });
-      }
+  resizeHandle.addEventListener('mousedown', function (e) {
+    if (state.config.readersLocked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var startX = e.clientX;
+    var startY = e.clientY;
+    var orig = Object.assign({}, state.config.resultRect);
+    var vw = Math.max(320, window.innerWidth);
+    var vh = Math.max(240, window.innerHeight);
 
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    });
+    function onMove(ev) {
+      var dwPct = ((ev.clientX - startX) / vw) * 100;
+      var dhPct = ((ev.clientY - startY) / vh) * 100;
+      var nextW = Math.max(8, Math.min(80, orig.widthPct + dwPct));
+      var nextH = Math.max(5, Math.min(60, orig.heightPct + dhPct));
+      state.config.resultRect = Object.assign({}, orig, {
+        widthPct: Number(nextW.toFixed(2)),
+        heightPct: Number(nextH.toFixed(2)),
+      });
+      applyReaderRectStyle(resultReaderBox, state.config.resultRect);
+    }
 
-    // Resize handle
-    resizeHandle.addEventListener('mousedown', function (e) {
-      if (state.config.readersLocked) return;
-      e.preventDefault();
-      e.stopPropagation();
-      var startX = e.clientX;
-      var startY = e.clientY;
-      var orig = state.config.readersRects[meta.id];
-      var vw = Math.max(320, window.innerWidth);
-      var vh = Math.max(240, window.innerHeight);
+    function onUp() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      chrome.runtime.sendMessage({
+        type: 'SAVE_BRIDGE_CONFIG',
+        config: { resultRect: state.config.resultRect },
+      });
+    }
 
-      function onMove(ev) {
-        var dwPct = ((ev.clientX - startX) / vw) * 100;
-        var dhPct = ((ev.clientY - startY) / vh) * 100;
-        var nextW = Math.max(8, Math.min(80, orig.widthPct + dwPct));
-        var nextH = Math.max(6, Math.min(60, orig.heightPct + dhPct));
-        state.config.readersRects[meta.id] = Object.assign({}, orig, {
-          widthPct: Number(nextW.toFixed(2)),
-          heightPct: Number(nextH.toFixed(2)),
-        });
-        applyReaderRectStyle(box, state.config.readersRects[meta.id]);
-      }
-
-      function onUp() {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        chrome.runtime.sendMessage({
-          type: 'SAVE_BRIDGE_CONFIG',
-          config: { readersRects: state.config.readersRects },
-        });
-      }
-
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    });
-
-    shadow.appendChild(box);
-    readerNodes[meta.id] = box;
-    return box;
-  }
-
-  for (var ri = 0; ri < readerMeta.length; ri++) {
-    makeReaderBox(readerMeta[ri]);
-  }
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
 
   // ============================================================================
   // PAINEL FLUTUANTE COMPACTO & MOVIMENTÁVEL
@@ -273,11 +245,11 @@
 
   var headActions = el('div', 'rv-head-actions');
   var btnAutoMode = el('button', 'rv-btn-mini on', 'Auto');
-  var btnReadersToggle = el('button', 'rv-btn-mini on', 'Leitores');
+  var btnReaderToggle = el('button', 'rv-btn-mini on', 'Leitor');
   var btnLockToggle = el('button', 'rv-btn-mini', 'Travar');
   var btnMinimize = el('button', 'rv-btn-mini', '—');
   headActions.appendChild(btnAutoMode);
-  headActions.appendChild(btnReadersToggle);
+  headActions.appendChild(btnReaderToggle);
   headActions.appendChild(btnLockToggle);
   headActions.appendChild(btnMinimize);
   head.appendChild(titleWrap);
@@ -288,7 +260,6 @@
   panel.appendChild(body);
   shadow.appendChild(panel);
 
-  // Drag floating panel
   head.addEventListener('mousedown', function (e) {
     if (e.target && e.target.tagName === 'BUTTON') return;
     e.preventDefault();
@@ -318,13 +289,12 @@
     window.addEventListener('mouseup', onUp);
   });
 
-  // Panel elements updated cleanly
   var uiRefs = {};
 
   function buildPanelSkeleton() {
     while (body.firstChild) body.removeChild(body.firstChild);
 
-    // 1. Leitura atual (Jogador X, Banca Y | Vencedor | Estado)
+    // 1. Leitura atual + pré-visualização da área capturada pelo leitor único
     var readCard = el('div', 'rv-card');
     var rRow1 = el('div', 'rv-row');
     rRow1.appendChild(el('span', 'rv-lbl', 'Resultado lido'));
@@ -341,6 +311,19 @@
     uiRefs.readStatusVal = el('span', 'rv-val', 'Aguardando');
     rRow3.appendChild(uiRefs.readStatusVal);
 
+    var previewWrap = el('div', 'rv-preview-wrap');
+    var previewLeft = el('div');
+    previewLeft.appendChild(el('div', 'rv-lbl', 'Visão do Leitor'));
+    uiRefs.previewMeta = el('div', 'rv-note', 'Fonte: —');
+    previewLeft.appendChild(uiRefs.previewMeta);
+    var previewCanvas = el('canvas', 'rv-preview-canvas');
+    previewCanvas.width = 160;
+    previewCanvas.height = 50;
+    uiRefs.previewCanvas = previewCanvas;
+    uiRefs.previewCtx = previewCanvas.getContext('2d');
+    previewWrap.appendChild(previewLeft);
+    previewWrap.appendChild(previewCanvas);
+
     uiRefs.dubiousBox = el('div', 'rv-note');
     uiRefs.dubiousConfirmRow = el('div', 'rv-tools');
     uiRefs.dubiousBox.style.display = 'none';
@@ -349,12 +332,37 @@
     readCard.appendChild(rRow1);
     readCard.appendChild(rRow2);
     readCard.appendChild(rRow3);
+    readCard.appendChild(previewWrap);
     readCard.appendChild(uiRefs.dubiousBox);
     readCard.appendChild(uiRefs.dubiousConfirmRow);
     uiRefs.readCard = readCard;
     body.appendChild(readCard);
 
-    // 2. Previsão produzida pela aplicação existente + Tempo de análise
+    // 2. Histórico por Print (Captura instantânea da mesa ou Upload de Print)
+    var printCard = el('div', 'rv-card');
+    var pHead = el('div', 'rv-row');
+    pHead.appendChild(el('span', 'rv-lbl', 'Histórico por Print'));
+    uiRefs.printBadge = el('span', 'rv-val', '0 jog.');
+    pHead.appendChild(uiRefs.printBadge);
+
+    var pBtns = el('div', 'rv-tools');
+    var btnCapturePrint = el('button', 'rv-btn-mini amber', 'Capturar Print Mesa');
+    var btnUploadPrint = el('button', 'rv-btn-mini on', 'Carregar Print (Img)');
+    var printFileInput = document.createElement('input');
+    printFileInput.type = 'file';
+    printFileInput.accept = 'image/*';
+    printFileInput.style.display = 'none';
+    pBtns.appendChild(btnCapturePrint);
+    pBtns.appendChild(btnUploadPrint);
+    pBtns.appendChild(printFileInput);
+
+    uiRefs.printStatusNote = el('div', 'rv-note', 'Tire um print da mesa ou carregue imagem do histórico.');
+    printCard.appendChild(pHead);
+    printCard.appendChild(pBtns);
+    printCard.appendChild(uiRefs.printStatusNote);
+    body.appendChild(printCard);
+
+    // 3. Previsão Quântica & Aposta Recorrente (Sem Martingale)
     var predCard = el('div', 'rv-card wait');
     var pTop = el('div', 'rv-row');
     uiRefs.decisionTitle = el('span', 'rv-val', 'NÃO APOSTAR');
@@ -368,14 +376,14 @@
     pMid.appendChild(uiRefs.predBadge);
     pMid.appendChild(uiRefs.predProb);
 
-    uiRefs.predNote = el('div', 'rv-note', 'Conecte a aplicação RoletaVision para receber a previsão.');
+    uiRefs.predNote = el('div', 'rv-note', 'Aposta Recorrente (1× · Sem Martingale).');
     predCard.appendChild(pTop);
     predCard.appendChild(pMid);
     predCard.appendChild(uiRefs.predNote);
     uiRefs.predCard = predCard;
     body.appendChild(predCard);
 
-    // 3. Estatísticas reais (Total avaliadas, Acertos, Erros, %)
+    // 4. Estatísticas reais
     var statsGrid = el('div', 'rv-stats-grid');
     function makeStatBox(label) {
       var box = el('div', 'rv-stat-box');
@@ -392,7 +400,7 @@
     uiRefs.statPct = makeStatBox('Acerto %');
     body.appendChild(statsGrid);
 
-    // 4. Últimas 4 previsões (Certo / Errado)
+    // 5. Últimas 4 previsões
     var l4Wrap = el('div');
     l4Wrap.appendChild(el('div', 'rv-lbl', 'Últimas 4 Previsões'));
     var l4Grid = el('div', 'rv-last4');
@@ -401,21 +409,21 @@
     l4Wrap.appendChild(l4Grid);
     body.appendChild(l4Wrap);
 
-    // 5. Ferramentas dos 3 Leitores + Entrada Manual + Correção + Filtro/Comprovantes
+    // 6. Ferramentas + Filtro da Extensão + Comprovantes + Pareamento
     var toolsRow = el('div', 'rv-tools');
-    var btnSyncHistory = el('button', 'rv-btn-mini', 'Ler Histórico (L1+L2)');
-    var btnReadNow = el('button', 'rv-btn-mini', 'Ler Rodada');
+    var btnReadNow = el('button', 'rv-btn-mini on', 'Ler Agora');
     var btnCorrectLast = el('button', 'rv-btn-mini', 'Corrigir Última');
     var btnFilterAudit = el('button', 'rv-btn-mini', 'Filtro Extensão');
     var btnPrintReceipts = el('button', 'rv-btn-mini on', 'Comprovantes');
-    toolsRow.appendChild(btnSyncHistory);
+    var btnAutoPair = el('button', 'rv-btn-mini', 'Parear App');
     toolsRow.appendChild(btnReadNow);
     toolsRow.appendChild(btnCorrectLast);
     toolsRow.appendChild(btnFilterAudit);
     toolsRow.appendChild(btnPrintReceipts);
+    toolsRow.appendChild(btnAutoPair);
     body.appendChild(toolsRow);
 
-    // Entrada manual rápida (com J e B opcionais)
+    // Entrada manual rápida
     var manualRow = el('div', 'rv-tools');
     var inP = el('input', 'rv-input');
     inP.type = 'number';
@@ -442,7 +450,7 @@
     quickBtns.appendChild(bB);
     body.appendChild(quickBtns);
 
-    // Painel inline de correção da última jogada (preservando original)
+    // Correção inline
     var corrBox = el('div', 'rv-card');
     corrBox.style.display = 'none';
     corrBox.appendChild(el('div', 'rv-lbl', 'Corrigir Última (mantém original)'));
@@ -473,7 +481,7 @@
     uiRefs.corrBox = corrBox;
     body.appendChild(corrBox);
 
-    // Painel inline exclusivo da extensão: Filtro, Adesão dos Leitores, Conferência & Imprimir Comprovantes
+    // Filtro da Extensão & Adesão
     var filterBox = el('div', 'rv-card');
     filterBox.style.display = 'none';
     var fHead = el('div', 'rv-row');
@@ -513,12 +521,21 @@
     uiRefs.bridgeErr = el('div', 'rv-err-txt');
     body.appendChild(uiRefs.bridgeErr);
 
-    // Event bindings
-    btnSyncHistory.addEventListener('click', function () {
-      void performScan(true, true);
+    // Events
+    btnCapturePrint.addEventListener('click', function () {
+      void captureAndProcessHistoryPrint();
     });
+    btnUploadPrint.addEventListener('click', function () {
+      printFileInput.click();
+    });
+    printFileInput.addEventListener('change', function () {
+      var file = printFileInput.files && printFileInput.files[0];
+      printFileInput.value = '';
+      if (file) void handleUploadedPrintFile(file);
+    });
+
     btnReadNow.addEventListener('click', function () {
-      void performScan(true, false);
+      void performScan(true);
     });
     btnCorrectLast.addEventListener('click', function () {
       state.showCorrectionForm = !state.showCorrectionForm;
@@ -527,9 +544,7 @@
     btnFilterAudit.addEventListener('click', function () {
       state.showFilterBox = !state.showFilterBox;
       uiRefs.filterBox.style.display = state.showFilterBox ? 'flex' : 'none';
-      if (state.showFilterBox) {
-        refreshExtensionLog();
-      }
+      if (state.showFilterBox) refreshExtensionLog();
     });
     btnPrintReceipts.addEventListener('click', function () {
       chrome.runtime.sendMessage({
@@ -537,6 +552,18 @@
         filter: state.extensionFilter || 'all',
       });
     });
+    btnAutoPair.addEventListener('click', function () {
+      chrome.runtime.sendMessage({ type: 'FORCE_AUTO_PAIR' }, function (resp) {
+        if (resp && resp.ok) {
+          state.bridgeError = null;
+          syncAppStateAndHeartbeat();
+        } else {
+          state.bridgeError = (resp && resp.error) || 'Abra o RoletaVision noutra aba e clique em Parear App.';
+          render();
+        }
+      });
+    });
+
     fSelect.addEventListener('change', function () {
       state.extensionFilter = fSelect.value || 'all';
       render();
@@ -603,7 +630,7 @@
     render();
   });
 
-  btnReadersToggle.addEventListener('click', function () {
+  btnReaderToggle.addEventListener('click', function () {
     state.config.readersVisible = !state.config.readersVisible;
     chrome.runtime.sendMessage({
       type: 'SAVE_BRIDGE_CONFIG',
@@ -633,17 +660,13 @@
     panel.style.right = cfg.panelPos.rightPx + 'px';
     panel.style.top = cfg.panelPos.topPx + 'px';
 
-    for (var i = 0; i < readerMeta.length; i++) {
-      var id = readerMeta[i].id;
-      var box = readerNodes[id];
-      applyReaderRectStyle(box, cfg.readersRects[id]);
-      box.classList.toggle('hidden', !cfg.overlayVisible || !cfg.readersVisible);
-      box.classList.toggle('locked', cfg.readersLocked);
-    }
+    applyReaderRectStyle(resultReaderBox, cfg.resultRect || DEFAULT_RESULT_RECT);
+    resultReaderBox.classList.toggle('hidden', !cfg.overlayVisible || !cfg.readersVisible);
+    resultReaderBox.classList.toggle('locked', cfg.readersLocked);
 
     btnAutoMode.textContent = cfg.autoMode ? 'Auto' : 'Manual';
     btnAutoMode.classList.toggle('on', cfg.autoMode);
-    btnReadersToggle.classList.toggle('on', cfg.readersVisible);
+    btnReaderToggle.classList.toggle('on', cfg.readersVisible);
     btnLockToggle.textContent = cfg.readersLocked ? 'Destravar' : 'Travar';
     btnLockToggle.classList.toggle('on', cfg.readersLocked);
 
@@ -660,6 +683,13 @@
     uiRefs.scoreVal.textContent = 'Jogador ' + pTxt + ', Banca ' + bTxt;
     uiRefs.winnerVal.textContent = formatOutcomeText(lr.outcome);
     uiRefs.readStatusVal.textContent = lr.statusText;
+    uiRefs.previewMeta.textContent =
+      'Fonte: ' +
+      (lr.source === 'dom' ? 'DOM Ao Vivo' : lr.source === 'pixel' ? 'Leitor Visual' : lr.source) +
+      (lr.confidence > 0 ? ' (' + Math.round(lr.confidence * 100) + '%)' : '');
+
+    uiRefs.printBadge.textContent = lr.printCount + ' jog.';
+    uiRefs.printStatusNote.textContent = lr.printStatus;
 
     uiRefs.readCard.classList.toggle('dubious', Boolean(lr.dubious));
     if (lr.dubious && state.pendingRoundPayload) {
@@ -715,9 +745,13 @@
       uiRefs.predProb.textContent = isGo
         ? Number(pred.realisticProbPct || 0).toFixed(1) + '% ±' + pred.uncertaintyPct + '%'
         : pred.statusLabel || 'Aguardar';
+      var qInfo =
+        typeof pred.qScore === 'number'
+          ? ' · Q-Score ' + pred.qScore + '/100'
+          : '';
       uiRefs.predNote.textContent = isGo
-        ? pred.stakeSplitLabel + ' · L2: ' + lr.seqSummary
-        : (pred.blockedReason || 'Critérios em observação') + ' · L2: ' + lr.seqSummary;
+        ? pred.stakeSplitLabel + ' · Recorrente 1× (Sem Martingale)' + qInfo
+        : (pred.blockedReason || 'Critérios em observação') + ' · Recorrente 1×' + qInfo;
     }
 
     var stats = snap && snap.stats ? snap.stats : null;
@@ -731,8 +765,7 @@
     for (var k = 0; k < 4; k++) {
       var ev = l4[k];
       if (!ev) {
-        var emptyCell = el('div', 'rv-l4-item', '—');
-        uiRefs.last4Grid.appendChild(emptyCell);
+        uiRefs.last4Grid.appendChild(el('div', 'rv-l4-item', '—'));
         continue;
       }
       var cell = el('div', 'rv-l4-item ' + (ev.hit ? 'hit' : 'miss'));
@@ -746,7 +779,6 @@
       var logEntries = (state.extensionLog && state.extensionLog.entries) || [];
       var logSummary = (state.extensionLog && state.extensionLog.summary) || {
         adherencePct: 100,
-        confirmedCount: 0,
         correctedCount: 0,
       };
       var fMode = state.extensionFilter || 'all';
@@ -827,7 +859,7 @@
   }
 
   // ============================================================================
-  // LEITURA DOS 3 CANAIS + ENVIO PARA A APLICAÇÃO EXISTENTE
+  // LEITOR ÚNICO DO RESULTADO + HISTÓRICO POR PRINT
   // ============================================================================
   var workCanvas = document.createElement('canvas');
   var workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
@@ -837,7 +869,7 @@
     var vh = window.innerHeight;
     var sx = Math.max(0, Math.round((rectPct.leftPct / 100) * vw * dpr));
     var sy = Math.max(0, Math.round((rectPct.topPct / 100) * vh * dpr));
-    var sw = Math.max(16, Math.round((rectPct.widthPct / 100) * vw * dpr));
+    var sw = Math.max(20, Math.round((rectPct.widthPct / 100) * vw * dpr));
     var sh = Math.max(16, Math.round((rectPct.heightPct / 100) * vh * dpr));
     if (sx + sw > img.width) sw = Math.max(16, img.width - sx);
     if (sy + sh > img.height) sh = Math.max(16, img.height - sy);
@@ -846,6 +878,23 @@
     workCanvas.height = sh;
     workCtx.clearRect(0, 0, sw, sh);
     workCtx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    // Atualiza pré-visualização visual no painel para alinhamento instantâneo
+    if (uiRefs.previewCtx && uiRefs.previewCanvas) {
+      uiRefs.previewCtx.clearRect(0, 0, uiRefs.previewCanvas.width, uiRefs.previewCanvas.height);
+      uiRefs.previewCtx.drawImage(
+        workCanvas,
+        0,
+        0,
+        sw,
+        sh,
+        0,
+        0,
+        uiRefs.previewCanvas.width,
+        uiRefs.previewCanvas.height
+      );
+    }
+
     return {
       data: workCtx.getImageData(0, 0, sw, sh).data,
       width: sw,
@@ -879,7 +928,7 @@
       }
       chrome.runtime.sendMessage({ type: 'BRIDGE_INGEST', payload: payload }, function (resp) {
         if (!resp || !resp.ok) {
-          state.bridgeError = (resp && resp.error) || 'Falha ao enviar para aplicação.';
+          state.bridgeError = (resp && resp.error) || 'Falha ao sincronizar com a aplicação.';
           render();
           resolve(false);
           return;
@@ -898,6 +947,115 @@
     });
   }
 
+  async function processHistoryPrintDataUrl(dataUrl, mimeType, labelPrefix) {
+    state.isProcessingPrint = true;
+    state.lastRead.printStatus = labelPrefix + ': analisando Print...';
+    render();
+
+    try {
+      // 1. Tenta OCR Gemini via ponte segura (/api/edge-bridge/analyze-history-print)
+      var remoteResp = await new Promise(function (resolve) {
+        chrome.runtime.sendMessage(
+          {
+            type: 'ANALYZE_HISTORY_PRINT',
+            imageBase64: dataUrl,
+            mimeType: mimeType || 'image/png',
+          },
+          function (res) {
+            resolve(res || { ok: false });
+          }
+        );
+      });
+
+      var items = null;
+      var sourceUsed = '';
+      if (
+        remoteResp &&
+        remoteResp.ok &&
+        remoteResp.data &&
+        Array.isArray(remoteResp.data.cellsChronological) &&
+        remoteResp.data.cellsChronological.length > 0
+      ) {
+        items = remoteResp.data.cellsChronological;
+        sourceUsed = 'Gemini Print OCR';
+      } else {
+        // 2. Fallback automático local via motor de pixel (funciona mesmo sem API key)
+        var img = await loadImageAsync(dataUrl);
+        workCanvas.width = img.width;
+        workCanvas.height = img.height;
+        workCtx.clearRect(0, 0, img.width, img.height);
+        workCtx.drawImage(img, 0, 0);
+        var fullData = workCtx.getImageData(0, 0, img.width, img.height).data;
+        var scanRes = Engine.scanHistoryPrintAuto(fullData, img.width, img.height);
+        if (scanRes && Array.isArray(scanRes.items) && scanRes.items.length > 0) {
+          items = scanRes.items;
+          sourceUsed = 'Leitor Visual Print';
+        }
+      }
+
+      if (!items || items.length === 0) {
+        state.lastRead.printStatus =
+          'Print não identificou bolas de histórico. Aproxime ou corte apenas a grelha.';
+        render();
+        return;
+      }
+
+      state.lastRead.printCount = items.length;
+      state.lastRead.printStatus =
+        sourceUsed + ': ' + items.length + ' jogadas enviadas ao histórico.';
+      render();
+
+      await commitIngest({
+        clientEventId: 'hist_print_' + Date.now() + '_' + items.length,
+        type: 'history_batch',
+        timestamp: new Date().toISOString(),
+        playerTotal: null,
+        bankerTotal: null,
+        winningTotal: null,
+        outcome: null,
+        items: items,
+        sequenceHints: null,
+        betPlaced: false,
+      });
+    } catch (err) {
+      state.lastRead.printStatus =
+        'Erro ao ler Print: ' + (err && err.message ? err.message : 'imagem inválida');
+      render();
+    } finally {
+      state.isProcessingPrint = false;
+    }
+  }
+
+  async function captureAndProcessHistoryPrint() {
+    if (state.isProcessingPrint) return;
+    state.lastRead.printStatus = 'Capturando tela da mesa para histórico...';
+    render();
+
+    var cap = await new Promise(function (resolve) {
+      chrome.runtime.sendMessage({ type: 'CAPTURE_TAB_VIEWPORT', force: true }, function (resp) {
+        resolve(resp || { ok: false });
+      });
+    });
+    if (!cap.ok || !cap.dataUrl) {
+      state.lastRead.printStatus = 'Não foi possível capturar a tela da mesa.';
+      render();
+      return;
+    }
+    await processHistoryPrintDataUrl(cap.dataUrl, 'image/png', 'Print Mesa');
+  }
+
+  function handleUploadedPrintFile(file) {
+    if (state.isProcessingPrint) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (dataUrl) {
+        void processHistoryPrintDataUrl(dataUrl, file.type || 'image/png', 'Print Carregado');
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
   function sendManualRound(outcome, playerTotal, bankerTotal) {
     var winTot =
       playerTotal !== null && bankerTotal !== null
@@ -912,6 +1070,8 @@
       bankerTotal: bankerTotal,
       outcome: outcome,
       winningTotal: winTot,
+      confidence: 1,
+      source: 'manual',
       statusText: 'Enviado manualmente',
       dubious: false,
       dubiousReason: null,
@@ -928,8 +1088,8 @@
       dubious: false,
       betPlaced: true,
       readerDiagnostics: {
-        reader1Count: state.lastRead.plateCount || 0,
-        reader2Summary: state.lastRead.seqSummary || '—',
+        reader1Count: state.lastRead.printCount || 0,
+        reader2Summary: 'Leitor Único',
         reader3Source: 'manual',
         reader3Confidence: 1,
       },
@@ -960,16 +1120,19 @@
     });
   }
 
-  async function performScan(forceManual, forceHistorySync) {
+  async function performScan(forceManual) {
     if (state.isScanning || !state.config.overlayVisible) return;
     if (!forceManual && !state.config.autoMode) return;
     state.isScanning = true;
 
     try {
       var cap = await new Promise(function (resolve) {
-        chrome.runtime.sendMessage({ type: 'CAPTURE_TAB_VIEWPORT' }, function (resp) {
-          resolve(resp || { ok: false });
-        });
+        chrome.runtime.sendMessage(
+          { type: 'CAPTURE_TAB_VIEWPORT', force: Boolean(forceManual) },
+          function (resp) {
+            resolve(resp || { ok: false });
+          }
+        );
       });
 
       if (!cap.ok || !cap.dataUrl) {
@@ -980,61 +1143,25 @@
       var img = await loadImageAsync(cap.dataUrl);
       var dpr = img.width / Math.max(1, window.innerWidth);
 
-      // LEITOR 1: Gráfico dos Números (Bead Plate)
-      var r1Crop = cropImageToRect(img, state.config.readersRects.reader1, dpr);
-      var r1 = Engine.scanReader1BeadPlate(r1Crop.data, r1Crop.width, r1Crop.height, null);
-      state.lastRead.plateCount = r1.items.length;
-
-      // LEITOR 2: Gráfico de Sequências
-      var r2Crop = cropImageToRect(img, state.config.readersRects.reader2, dpr);
-      var r2 = Engine.scanReader2Sequences(r2Crop.data, r2Crop.width, r2Crop.height, null);
-      state.lastRead.seqSummary = r2.summary;
-
-      // Sincronização do histórico completo (botão manual ou primeira leitura com app vazio)
-      var appRoundsCount =
-        state.appState && state.appState.snapshot ? state.appState.snapshot.roundsCount : 0;
-      if (
-        r1.items.length >= 4 &&
-        (forceHistorySync || (!state.initialHistorySent && appRoundsCount === 0))
-      ) {
-        state.initialHistorySent = true;
-        state.lastPlateCount = r1.items.length;
-        var lastBeadInit = r1.items[r1.items.length - 1];
-        state.lastPlateTailSig = lastBeadInit.outcome + ':' + (lastBeadInit.total || -1);
-        state.lastRead.statusText = 'Histórico L1 sincronizado (' + r1.items.length + ')';
-        await commitIngest({
-          clientEventId: 'hist_' + Date.now() + '_' + r1.items.length,
-          type: 'history_batch',
-          timestamp: new Date().toISOString(),
-          playerTotal: null,
-          bankerTotal: null,
-          winningTotal: null,
-          outcome: null,
-          items: r1.items,
-          sequenceHints: r2,
-          betPlaced: false,
-        });
-        if (forceHistorySync) {
-          state.isScanning = false;
-          render();
-          return;
-        }
-      }
-
-      // LEITOR 3: Resultado da Rodada (Jogador X, Banca Y)
-      var r3Crop = cropImageToRect(img, state.config.readersRects.reader3, dpr);
+      // LEITOR ÚNICO DO RESULTADO (Jogador X, Banca Y)
+      var resultCrop = cropImageToRect(
+        img,
+        state.config.resultRect || DEFAULT_RESULT_RECT,
+        dpr
+      );
       var r3 = Engine.scanReader3RoundResult(
-        r3Crop.data,
-        r3Crop.width,
-        r3Crop.height,
+        resultCrop.data,
+        resultCrop.width,
+        resultCrop.height,
         cap.domScores || null
       );
 
       if (r3.state === 'EMPTY') {
-        // Mesa limpa / nova rodada a rolar -> libera próximo commit mesmo se o placar repetir!
         state.roundClearedSinceLastCommit = true;
         state.pendingCandidateKey = '';
         state.pendingCandidateCount = 0;
+        state.lastRead.confidence = 0;
+        state.lastRead.source = 'pixel';
         state.lastRead.statusText = 'Nova rodada · aguardando placar';
         render();
         state.isScanning = false;
@@ -1049,42 +1176,36 @@
         state.pendingCandidateCount = 1;
       }
 
+      // Mostra imediatamente no painel o que o leitor leu (sem esconder esperando 2º frame!)
       state.lastRead.playerTotal = r3.playerTotal;
       state.lastRead.bankerTotal = r3.bankerTotal;
       state.lastRead.outcome = r3.outcome;
       state.lastRead.winningTotal = r3.winningTotal;
-
-      // Verifica se Leitor 1 avançou +1 bola desde a última confirmação
-      var plateIncremented = r1.items.length === state.lastPlateCount + 1;
-      var newestBead = r1.items.length > 0 ? r1.items[r1.items.length - 1] : null;
-      var crossMismatch =
-        plateIncremented && newestBead && r3.outcome && newestBead.outcome !== r3.outcome;
+      state.lastRead.confidence = r3.confidence || 0;
+      state.lastRead.source = r3.source || 'pixel';
 
       var isDuplicateStatic =
         !forceManual &&
         candKey === state.lastCommittedKey &&
-        !state.roundClearedSinceLastCommit &&
-        !plateIncremented;
+        !state.roundClearedSinceLastCommit;
 
       if (isDuplicateStatic) {
-        state.lastRead.statusText = 'Confirmada (duplicado evitado)';
+        state.lastRead.statusText = 'Lido e confirmado (duplicado evitado)';
         render();
         state.isScanning = false;
         return;
       }
 
-      if (!forceManual && state.pendingCandidateCount < 2 && !plateIncremented) {
-        state.lastRead.statusText = 'Confirmando leitura (' + candKey + ')...';
+      // DOM confirmado aceita no 1º frame; OCR de pixel confirma em 2 frames (ou 1 no botão Ler Agora)
+      var domInstantOk = r3.source === 'dom' && !r3.dubious;
+      if (!forceManual && !domInstantOk && state.pendingCandidateCount < 2) {
+        state.lastRead.statusText = 'Confirmando ' + candKey + ' (1/2)...';
         render();
         state.isScanning = false;
         return;
       }
 
-      var isDubious = Boolean(r3.dubious || crossMismatch);
-      var dubiousReason = crossMismatch
-        ? 'Leitor 3 (' + r3.outcome + ') difere da última bola do Leitor 1 (' + newestBead.outcome + ').'
-        : r3.dubiousReason;
-
+      var isDubious = Boolean(r3.dubious);
       var payload = {
         clientEventId: 'live_' + Date.now() + '_' + candKey,
         type: 'live_round',
@@ -1093,13 +1214,13 @@
         bankerTotal: r3.bankerTotal,
         winningTotal: r3.winningTotal,
         outcome: r3.outcome,
-        sequenceHints: r2,
+        sequenceHints: null,
         dubious: isDubious,
-        dubiousReason: dubiousReason,
+        dubiousReason: r3.dubiousReason,
         betPlaced: true,
         readerDiagnostics: {
-          reader1Count: r1.items.length,
-          reader2Summary: r2.summary,
+          reader1Count: state.lastRead.printCount || 0,
+          reader2Summary: 'Leitor Único',
           reader3Source: r3.source || 'pixel',
           reader3Confidence: r3.confidence || 0,
         },
@@ -1107,7 +1228,7 @@
 
       if (isDubious && !forceManual) {
         state.lastRead.dubious = true;
-        state.lastRead.dubiousReason = dubiousReason;
+        state.lastRead.dubiousReason = r3.dubiousReason;
         state.lastRead.statusText = 'Leitura duvidosa — confirmar';
         state.pendingRoundPayload = payload;
         render();
@@ -1118,10 +1239,6 @@
       state.lastCommittedKey = candKey;
       state.lastCommittedAt = Date.now();
       state.roundClearedSinceLastCommit = false;
-      if (r1.items.length > 0) {
-        state.lastPlateCount = r1.items.length;
-        state.lastPlateTailSig = newestBead.outcome + ':' + (newestBead.total || -1);
-      }
       state.lastRead.dubious = false;
       state.lastRead.dubiousReason = null;
       state.lastRead.statusText = 'Confirmada · enviada à app';
@@ -1174,13 +1291,12 @@
       state.config.overlayVisible = true;
       render();
     } else if (msg.type === 'TRIGGER_MANUAL_SCAN') {
-      void performScan(true, false);
-    } else if (msg.type === 'TRIGGER_HISTORY_SCAN') {
-      void performScan(true, true);
+      void performScan(true);
+    } else if (msg.type === 'TRIGGER_HISTORY_PRINT') {
+      void captureAndProcessHistoryPrint();
     }
   });
 
-  // Inicializa carregando configuração guardada e iniciando ciclo de leitura & sincronização
   chrome.runtime.sendMessage({ type: 'GET_BRIDGE_CONFIG' }, function (resp) {
     if (resp && resp.ok && resp.config) {
       state.config = resp.config;
@@ -1191,9 +1307,9 @@
 
   window.setInterval(function () {
     if (state.config.overlayVisible && state.config.autoMode) {
-      void performScan(false, false);
+      void performScan(false);
     }
-  }, 950);
+  }, 900);
 
   window.setInterval(function () {
     if (state.config.overlayVisible) {

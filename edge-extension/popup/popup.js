@@ -5,12 +5,14 @@ document.addEventListener('DOMContentLoaded', function () {
   var tokenEl = document.getElementById('bridgeToken');
   var statusEl = document.getElementById('statusBadge');
   var msgEl = document.getElementById('msg');
+  var btnAutoPair = document.getElementById('btnAutoPair');
   var btnSave = document.getElementById('btnSave');
   var btnInject = document.getElementById('btnInject');
   var btnToggleReaders = document.getElementById('btnToggleReaders');
   var btnResetRects = document.getElementById('btnResetRects');
   var btnToggleMode = document.getElementById('btnToggleMode');
   var btnScanNow = document.getElementById('btnScanNow');
+  var btnHistoryPrint = document.getElementById('btnHistoryPrint');
   var auditAdherenceEl = document.getElementById('auditAdherence');
   var auditSummaryEl = document.getElementById('auditSummary');
   var popupFilterEl = document.getElementById('popupFilterSelect');
@@ -20,19 +22,19 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function updateUi(cfg, bridgeState, logResp) {
     currentConfig = cfg;
-    appUrlEl.value = cfg.appUrl || 'http://localhost:3000';
+    appUrlEl.value = cfg.appUrl || '';
     tokenEl.value = cfg.bridgeToken || '';
     btnToggleMode.textContent = cfg.autoMode ? 'Modo: Auto' : 'Modo: Manual';
-    btnToggleReaders.textContent = cfg.readersVisible ? 'Ocultar Leitores' : 'Mostrar Leitores';
+    btnToggleReaders.textContent = cfg.readersVisible ? 'Ocultar Leitor' : 'Mostrar Leitor';
 
     if (bridgeState && bridgeState.ok && bridgeState.data && bridgeState.data.appActive) {
       statusEl.textContent = 'App Conectada';
       statusEl.className = 'status ok';
     } else if (cfg.bridgeToken) {
-      statusEl.textContent = 'Aguardando App';
-      statusEl.className = 'status';
+      statusEl.textContent = 'Pareada';
+      statusEl.className = 'status ok';
     } else {
-      statusEl.textContent = 'Sem Token';
+      statusEl.textContent = 'Sem App';
       statusEl.className = 'status';
     }
 
@@ -63,6 +65,16 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   refresh();
+
+  btnAutoPair.addEventListener('click', function () {
+    chrome.runtime.sendMessage({ type: 'FORCE_AUTO_PAIR' }, function (res) {
+      msgEl.textContent =
+        res && res.ok
+          ? 'Pareamento automático concluído!'
+          : (res && res.error) || 'Abra o RoletaVision numa aba primeiro.';
+      refresh();
+    });
+  });
 
   btnSave.addEventListener('click', function () {
     chrome.runtime.sendMessage(
@@ -105,8 +117,8 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   btnResetRects.addEventListener('click', function () {
-    chrome.runtime.sendMessage({ type: 'RESET_READERS_RECTS' }, function () {
-      msgEl.textContent = '3 Leitores reposicionados.';
+    chrome.runtime.sendMessage({ type: 'RESET_RESULT_RECT' }, function () {
+      msgEl.textContent = 'Leitor único reposicionado.';
       refresh();
     });
   });
@@ -130,6 +142,16 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!tab || typeof tab.id !== 'number') return;
       chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_MANUAL_SCAN' }, function () {
         msgEl.textContent = 'Leitura disparada.';
+      });
+    });
+  });
+
+  btnHistoryPrint.addEventListener('click', function () {
+    chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+      var tab = tabs && tabs[0];
+      if (!tab || typeof tab.id !== 'number') return;
+      chrome.tabs.sendMessage(tab.id, { type: 'TRIGGER_HISTORY_PRINT' }, function () {
+        msgEl.textContent = 'Print do histórico capturado e enviado.';
       });
     });
   });

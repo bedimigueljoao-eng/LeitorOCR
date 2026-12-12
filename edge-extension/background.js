@@ -1,37 +1,45 @@
 'use strict';
 
-var DEFAULT_READERS_RECTS = {
-  reader1: { leftPct: 14.5, topPct: 75.5, widthPct: 21.5, heightPct: 14.5 },
-  reader2: { leftPct: 53.0, topPct: 75.5, widthPct: 23.5, heightPct: 14.5 },
-  reader3: { leftPct: 36.2, topPct: 75.5, widthPct: 16.6, heightPct: 14.5 },
-};
+var DEFAULT_RESULT_RECT = { leftPct: 33.0, topPct: 78.5, widthPct: 26.5, heightPct: 12.8 };
 
 var DEFAULT_CONFIG = {
-  appUrl: 'http://localhost:3000',
+  appUrl: '',
   bridgeToken: '',
   autoMode: true,
   overlayVisible: true,
   readersVisible: true,
   readersLocked: false,
-  readersRects: DEFAULT_READERS_RECTS,
+  resultRect: DEFAULT_RESULT_RECT,
   panelPos: { rightPx: 18, topPx: 84 },
 };
 
 var lastCaptureAt = 0;
+var lastAutoPairAttemptAt = 0;
 var cachedAppSnapshot = null;
+
+function sanitizeResultRect(rect) {
+  if (!rect || typeof rect !== 'object') return Object.assign({}, DEFAULT_RESULT_RECT);
+  return {
+    leftPct: typeof rect.leftPct === 'number' ? rect.leftPct : DEFAULT_RESULT_RECT.leftPct,
+    topPct: typeof rect.topPct === 'number' ? rect.topPct : DEFAULT_RESULT_RECT.topPct,
+    widthPct: typeof rect.widthPct === 'number' ? rect.widthPct : DEFAULT_RESULT_RECT.widthPct,
+    heightPct: typeof rect.heightPct === 'number' ? rect.heightPct : DEFAULT_RESULT_RECT.heightPct,
+  };
+}
 
 function getConfig() {
   return new Promise(function (resolve) {
     chrome.storage.local.get(['rvBridgeConfig'], function (res) {
       var stored = res && res.rvBridgeConfig ? res.rvBridgeConfig : {};
+      var legacyR3 = stored.readersRects && stored.readersRects.reader3 ? stored.readersRects.reader3 : null;
       resolve({
-        appUrl: (stored.appUrl || DEFAULT_CONFIG.appUrl).replace(/\/+$/, ''),
+        appUrl: (stored.appUrl || '').replace(/\/+$/, ''),
         bridgeToken: stored.bridgeToken || '',
         autoMode: typeof stored.autoMode === 'boolean' ? stored.autoMode : true,
         overlayVisible: typeof stored.overlayVisible === 'boolean' ? stored.overlayVisible : true,
         readersVisible: typeof stored.readersVisible === 'boolean' ? stored.readersVisible : true,
         readersLocked: typeof stored.readersLocked === 'boolean' ? stored.readersLocked : false,
-        readersRects: stored.readersRects || DEFAULT_READERS_RECTS,
+        resultRect: sanitizeResultRect(stored.resultRect || legacyR3),
         panelPos: stored.panelPos || DEFAULT_CONFIG.panelPos,
       });
     });
@@ -41,8 +49,8 @@ function getConfig() {
 function saveConfigPatch(patch) {
   return getConfig().then(function (curr) {
     var next = Object.assign({}, curr, patch);
-    if (patch && patch.readersRects) {
-      next.readersRects = Object.assign({}, curr.readersRects, patch.readersRects);
+    if (patch && patch.resultRect) {
+      next.resultRect = sanitizeResultRect(Object.assign({}, curr.resultRect, patch.resultRect));
     }
     return new Promise(function (resolve) {
       chrome.storage.local.set({ rvBridgeConfig: next }, function () {
@@ -210,7 +218,6 @@ async function recordIngestIntoExtensionLog(payload, respData) {
     return;
   }
 
-  // Deduplicate by clientEventId inside extension audit log
   for (var j = 0; j < log.length; j++) {
     if (log[j].clientEventId === payload.clientEventId) return;
   }
@@ -260,48 +267,6 @@ async function recordIngestIntoExtensionLog(payload, respData) {
   await saveExtensionLog(log);
 }
 
-async function callBridgeApi(path, method, body) {
-  var cfg = await getConfig();
-  if (!cfg.appUrl || !cfg.bridgeToken) {
-    return { ok: false, status: 0, error: 'Extensão não pareada (URL ou Token ausente).' };
-  }
-  var url = cfg.appUrl + '/api/edge-bridge' + path;
-  var opts = {
-    method: method || 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + cfg.bridgeToken,
-      'X-Bridge-Token': cfg.bridgeToken,
-    },
-  };
-  if (body !== undefined) {
-    opts.body = JSON.stringify(body);
-  }
-  try {
-    var resp = await fetch(url, opts);
-    var data = await resp.json().catch(function () {
-      return {};
-    });
-    if (!resp.ok) {
-      return {
-        ok: false,
-        status: resp.status,
-        error: data && data.error ? data.error : 'Erro HTTP ' + resp.status,
-      };
-    }
-    if (data && data.snapshot) {
-      cachedAppSnapshot = data.snapshot;
-    }
-    return { ok: true, status: resp.status, data: data };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      error: err && err.message ? err.message : 'Sem ligação à aplicação RoletaVision.',
-    };
-  }
-}
-
 function broadcastConfigToTabs(cfg) {
   chrome.tabs.query({}, function (tabs) {
     for (var i = 0; i < tabs.length; i++) {
@@ -312,6 +277,179 @@ function broadcastConfigToTabs(cfg) {
   });
 }
 
+async function autoDiscoverAndPair(force) {
+  var now = Date.now();
+  if (!force && now - lastAutoPairAttemptAt < 2500) {
+    return null;
+  }
+  lastAutoPairAttemptAt = now;
+
+  var candidateUrls = [
+    'http://localhost:3000/*',
+    'http://127.0.0.1:3000/*',
+    'https://*.run.app/*',
+  ];
+
+  var tabs = await new Promise(function (resolve) {
+    chrome.tabs.query({ url: candidateUrls }, function (res) {
+      resolve(Array.isArray(res) ? res : []);
+    });
+  });
+
+  // Sort active tabs / ais-dev / ais-pre / localhost first
+  tabs.sort(function (a, b) {
+    return (b.active ? 1 : 0) - (a.active ? 1 : 0);
+  });
+
+  for (var i = 0; i < tabs.length; i++) {
+    var tab = tabs[i];
+    if (!tab || !tab.url) continue;
+    var origin = '';
+    try {
+      origin = new URL(tab.url).origin;
+    } catch (_e) {
+      continue;
+    }
+
+    // 1. Try direct token fetch from background (same-origin server endpoint accepts empty Origin from extension SW)
+    try {
+      var resp = await fetch(origin + '/api/edge-bridge/token', { cache: 'no-store' });
+      if (resp.ok) {
+        var data = await resp.json().catch(function () {
+          return null;
+        });
+        if (data && typeof data.bridgeToken === 'string' && data.bridgeToken.trim()) {
+          var saved = await saveConfigPatch({
+            appUrl: origin,
+            bridgeToken: data.bridgeToken.trim(),
+          });
+          broadcastConfigToTabs(saved);
+          return saved;
+        }
+      }
+    } catch (_err) {
+      // fallback to content script ping
+    }
+
+    // 2. Ask app-bridge content script on the RoletaVision tab
+    if (typeof tab.id === 'number') {
+      var pingRes = await new Promise(function (resolve) {
+        var settled = false;
+        var t = setTimeout(function () {
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        }, 450);
+        try {
+          chrome.tabs.sendMessage(tab.id, { type: 'PING_PAIR_BRIDGE' }, function (r) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(t);
+            resolve(!chrome.runtime.lastError && r && r.ok ? r : null);
+          });
+        } catch (_e2) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(t);
+            resolve(null);
+          }
+        }
+      });
+      if (pingRes && pingRes.bridgeToken) {
+        var savedPing = await saveConfigPatch({
+          appUrl: pingRes.appUrl || origin,
+          bridgeToken: pingRes.bridgeToken,
+        });
+        broadcastConfigToTabs(savedPing);
+        return savedPing;
+      }
+    }
+  }
+
+  return null;
+}
+
+async function callBridgeApi(path, method, body) {
+  var cfg = await getConfig();
+  if (!cfg.appUrl || !cfg.bridgeToken) {
+    var discovered = await autoDiscoverAndPair(false);
+    if (discovered) cfg = discovered;
+  }
+
+  if (!cfg.appUrl || !cfg.bridgeToken) {
+    return {
+      ok: false,
+      status: 0,
+      unpaired: true,
+      error: 'Abra uma aba com o RoletaVision para sincronizar automaticamente.',
+    };
+  }
+
+  var executeRequest = async function (useCfg) {
+    var url = useCfg.appUrl + '/api/edge-bridge' + path;
+    var opts = {
+      method: method || 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + useCfg.bridgeToken,
+        'X-Bridge-Token': useCfg.bridgeToken,
+      },
+    };
+    if (body !== undefined) {
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(url, opts);
+  };
+
+  try {
+    var resp = await executeRequest(cfg);
+    // If server restarted and issued a new bridgeToken (401), re-discover once automatically
+    if (resp.status === 401) {
+      var refreshedCfg = await autoDiscoverAndPair(true);
+      if (refreshedCfg && refreshedCfg.bridgeToken) {
+        resp = await executeRequest(refreshedCfg);
+      }
+    }
+
+    var data = await resp.json().catch(function () {
+      return {};
+    });
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: resp.status,
+        error: data && data.error ? data.error : 'Erro HTTP ' + resp.status,
+        data: data,
+      };
+    }
+    if (data && data.snapshot) {
+      cachedAppSnapshot = data.snapshot;
+    }
+    return { ok: true, status: resp.status, data: data };
+  } catch (err) {
+    // Also try auto-discovering an active app tab if previous appUrl failed
+    var retryCfg = await autoDiscoverAndPair(false);
+    if (retryCfg && retryCfg.appUrl !== cfg.appUrl) {
+      try {
+        var retryResp = await executeRequest(retryCfg);
+        var retryData = await retryResp.json().catch(function () {
+          return {};
+        });
+        if (retryResp.ok) {
+          if (retryData && retryData.snapshot) cachedAppSnapshot = retryData.snapshot;
+          return { ok: true, status: retryResp.status, data: retryData };
+        }
+      } catch (_ignore) {}
+    }
+    return {
+      ok: false,
+      status: 0,
+      error: err && err.message ? err.message : 'Sem ligação à aplicação RoletaVision.',
+    };
+  }
+}
+
 function probeDomAcrossFrames(tabId) {
   return new Promise(function (resolve) {
     var settled = false;
@@ -320,7 +458,7 @@ function probeDomAcrossFrames(tabId) {
         settled = true;
         resolve(null);
       }
-    }, 140);
+    }, 150);
     try {
       chrome.tabs.sendMessage(tabId, { type: 'PROBE_FRAME_DOM' }, function (resp) {
         if (settled) return;
@@ -345,8 +483,43 @@ function probeDomAcrossFrames(tabId) {
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || !msg.type) return;
 
+  if (msg.type === 'AUTO_PAIR_FROM_APP') {
+    var cleanUrl = typeof msg.appUrl === 'string' ? msg.appUrl.trim().replace(/\/+$/, '') : '';
+    var cleanToken = typeof msg.bridgeToken === 'string' ? msg.bridgeToken.trim() : '';
+    if (!cleanUrl || !cleanToken) {
+      sendResponse({ ok: false });
+      return true;
+    }
+    getConfig().then(function (curr) {
+      if (curr.appUrl === cleanUrl && curr.bridgeToken === cleanToken) {
+        sendResponse({ ok: true, config: curr, unchanged: true });
+        return;
+      }
+      saveConfigPatch({ appUrl: cleanUrl, bridgeToken: cleanToken }).then(function (cfg) {
+        broadcastConfigToTabs(cfg);
+        sendResponse({ ok: true, config: cfg });
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === 'FORCE_AUTO_PAIR') {
+    autoDiscoverAndPair(true).then(function (cfg) {
+      sendResponse({
+        ok: Boolean(cfg && cfg.bridgeToken),
+        config: cfg || null,
+        error: cfg ? null : 'Nenhuma aba aberta do RoletaVision encontrada.',
+      });
+    });
+    return true;
+  }
+
   if (msg.type === 'GET_BRIDGE_CONFIG') {
-    getConfig().then(function (cfg) {
+    getConfig().then(async function (cfg) {
+      if (!cfg.appUrl || !cfg.bridgeToken) {
+        var found = await autoDiscoverAndPair(false);
+        if (found) cfg = found;
+      }
       sendResponse({ ok: true, config: cfg });
     });
     return true;
@@ -360,8 +533,8 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     return true;
   }
 
-  if (msg.type === 'RESET_READERS_RECTS') {
-    saveConfigPatch({ readersRects: DEFAULT_READERS_RECTS, readersVisible: true }).then(function (cfg) {
+  if (msg.type === 'RESET_RESULT_RECT' || msg.type === 'RESET_READERS_RECTS') {
+    saveConfigPatch({ resultRect: DEFAULT_RESULT_RECT, readersVisible: true }).then(function (cfg) {
       broadcastConfigToTabs(cfg);
       sendResponse({ ok: true, config: cfg });
     });
@@ -370,7 +543,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
   if (msg.type === 'CAPTURE_TAB_VIEWPORT') {
     var now = Date.now();
-    if (now - lastCaptureAt < 650) {
+    if (!msg.force && now - lastCaptureAt < 500) {
       sendResponse({ ok: false, throttled: true });
       return;
     }
@@ -393,6 +566,16 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       } else {
         sendResponse({ ok: true, dataUrl: dataUrl, domScores: null });
       }
+    });
+    return true;
+  }
+
+  if (msg.type === 'ANALYZE_HISTORY_PRINT') {
+    callBridgeApi('/analyze-history-print', 'POST', {
+      imageBase64: msg.imageBase64,
+      mimeType: msg.mimeType || 'image/png',
+    }).then(function (result) {
+      sendResponse(result);
     });
     return true;
   }

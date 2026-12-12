@@ -1248,6 +1248,65 @@ export function runAllBacBoTests(): BacBoTestReport {
     });
   }
 
+  // 31. Motor Quântico de Ressonância & Aposta Recorrente Fixa (Sem Martingale)
+  try {
+    const qRounds = makeRoundsFromSeq(
+      ['P', 'P', 'P', 'B', 'P', 'P', 'P', 'P', 'B', 'P', 'P', 'P', 'B', 'P', 'P', 'P'],
+      [9, 10, 8, 7, 11, 9, 8, 10, 6, 9, 11, 8, 7, 10, 9, 12]
+    );
+    const eng = analyzeBacBoEngine(qRounds, null, {
+      corteMinimoPct: 62,
+      maxGale: DEFAULT_BANKROLL_CONFIG.maxGale,
+    });
+    const ampSum = Number(
+      (
+        eng.quantum.amplitudes.playerPct +
+        eng.quantum.amplitudes.tiePct +
+        eng.quantum.amplitudes.bankerPct
+      ).toFixed(1)
+    );
+    const flatCfg = {
+      ...DEFAULT_BANKROLL_CONFIG,
+      bancaAtual: 2000,
+      bancaInicial: 2000,
+      stakePct: 5,
+      tieProtectionPct: 0,
+      operandoGordura: false,
+      galeStep: 0 as const,
+      maxGale: 0 as const,
+    };
+    const flatLossDelta = computeRoundBankrollDelta(flatCfg, 'P', 'B', 9);
+    const afterLoss = advanceBankrollAfterRound(flatCfg, 'P', 'B', 9, true);
+    const ok =
+      DEFAULT_BANKROLL_CONFIG.maxGale === 0 &&
+      flatLossDelta === -100 &&
+      afterLoss.nextConfig.galeStep === 0 &&
+      afterLoss.nextConfig.bancaAtual === 1900 &&
+      eng.quantum.qScore >= 8 &&
+      eng.quantum.qScore <= 97 &&
+      eng.quantum.phaseCoherencePct >= 0 &&
+      eng.quantum.phaseCoherencePct <= 100 &&
+      eng.quantum.horizonSimulation.trajectories === 1000 &&
+      eng.quantum.horizonSimulation.horizonHands === 5 &&
+      ampSum >= 98 &&
+      ampSum <= 102 &&
+      eng.strategies.galeAdvice.includes('Recorrente');
+
+    cases.push({
+      name: 'Motor Quântico de Ressonância & Aposta Recorrente (Sem Martingale)',
+      passed: ok,
+      details: ok
+        ? `Q-Score ${eng.quantum.qScore}/100, ${eng.quantum.horizonSimulation.trajectories} trajetórias Monte Carlo, amplitudes ${ampSum}%, maxGale=${DEFAULT_BANKROLL_CONFIG.maxGale} (1× fixa após loss: galeStep=${afterLoss.nextConfig.galeStep}).`
+        : `Falha quântica: maxGale=${DEFAULT_BANKROLL_CONFIG.maxGale}, delta=${flatLossDelta}, nextGale=${afterLoss.nextConfig.galeStep}, q=${eng.quantum.qScore}, traj=${eng.quantum.horizonSimulation.trajectories}, amp=${ampSum}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Motor Quântico de Ressonância & Aposta Recorrente (Sem Martingale)',
+      passed: false,
+      details: String(e),
+    });
+  }
+
   const passed = cases.filter((c) => c.passed).length;
   return {
     executedAt: new Date().toLocaleTimeString('pt-PT', { hour12: false }),

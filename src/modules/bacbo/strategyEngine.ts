@@ -1445,11 +1445,13 @@ export function evaluateCurrentConsensus(
   options?: ConsensusOptions
 ): ConsensusEvaluation {
   const corteMinimoPct = options?.corteMinimoPct ?? 64;
-  const maxGale = options?.maxGale ?? 1;
+  const maxGale = options?.maxGale ?? 0;
   const tieProtectionPct = options?.tieProtectionPct ?? 10;
   const damping = clamp(options?.calibrationDampingFactor ?? 1.0, 0.55, 1.0);
   const galeAdvice =
-    maxGale === 0 ? 'Tiro Seco (G0)' : maxGale === 1 ? 'Tiro Seco (G0) · Máx G1' : 'G0 · Máx G1/G2';
+    maxGale === 0
+      ? 'Aposta Recorrente Fixa (1× · Sem Martingale)'
+      : 'Aposta Recorrente (1×)';
 
   const derivedRoads = analyzeDerivedRoads(rounds);
   const context: StrategyEvaluationContext = {
