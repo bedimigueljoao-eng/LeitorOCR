@@ -95,25 +95,7 @@ interface BacBoDashboardProps {
   onChangeBankrollConfig: (next: BacBoBankrollConfig) => void;
   bacboScanMode?: 'auto' | 'blocks' | 'bead_plate';
   onChangeBacBoScanMode?: (mode: 'auto' | 'blocks' | 'bead_plate') => void;
-  showEdgePanel?: boolean;
-  onToggleEdgePanel?: (open?: boolean) => void;
-  edgeBridgeInfo?: {
-    token: string | null;
-    extensionInstalled: boolean;
-    extensionActive: boolean;
-    autoIntake: boolean;
-    lastEventSummary: string | null;
-    pairMessage: string | null;
-  };
-  onToggleEdgeAutoIntake?: (auto: boolean) => void;
-  onPairEdgeExtension?: () => void;
-  onCorrectLastRound?: (correction: {
-    outcome?: BacBoOutcome | null;
-    playerTotal?: number | null;
-    bankerTotal?: number | null;
-    winningTotal?: number | null;
-    note?: string | null;
-  }) => { valid: boolean; reason?: string };
+
 }
 
 function outcomeStyle(outcome: BacBoOutcome | 'NONE') {
@@ -217,21 +199,8 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
   onChangeBankrollConfig,
   bacboScanMode = 'auto',
   onChangeBacBoScanMode,
-  showEdgePanel = false,
-  onToggleEdgePanel,
-  edgeBridgeInfo,
-  onToggleEdgeAutoIntake,
-  onPairEdgeExtension,
-  onCorrectLastRound,
 }) => {
   const [selectedWinningNum, setSelectedWinningNum] = useState<number | null>(null);
-  const [edgeCorrectOpen, setEdgeCorrectOpen] = useState(false);
-  const [edgeCorrP, setEdgeCorrP] = useState('');
-  const [edgeCorrB, setEdgeCorrB] = useState('');
-  const [edgeCorrMsg, setEdgeCorrMsg] = useState<string | null>(null);
-  const [copiedEdgeToken, setCopiedEdgeToken] = useState(false);
-  const [downloadingEdgeZip, setDownloadingEdgeZip] = useState(false);
-  const [edgeZipError, setEdgeZipError] = useState<string | null>(null);
   const [countAsPlacedBet, setCountAsPlacedBet] = useState(true);
   const [quickCommandInput, setQuickCommandInput] = useState('');
   const [showBankrollPanel, setShowBankrollPanel] = useState(false);
@@ -542,52 +511,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
     setTestReport(report);
   };
 
-  const handleDownloadEdgeZip = async () => {
-    setEdgeZipError(null);
-    setDownloadingEdgeZip(true);
-    try {
-      const candidates = ['/api/edge-extension/download', '/RoletaVision-Edge-Extension.zip'];
-      let validBytes: ArrayBuffer | null = null;
-      for (const url of candidates) {
-        try {
-          const res = await fetch(url, { cache: 'no-store' });
-          if (!res.ok) continue;
-          const ab = await res.arrayBuffer();
-          const buf = new Uint8Array(ab);
-          // Verify PKZIP signature (0x50 0x4B 0x03 0x04)
-          if (
-            buf.length >= 64 &&
-            buf[0] === 0x50 &&
-            buf[1] === 0x4b &&
-            buf[2] === 0x03 &&
-            buf[3] === 0x04
-          ) {
-            validBytes = ab;
-            break;
-          }
-        } catch {
-          // try fallback
-        }
-      }
-      if (!validBytes) {
-        setEdgeZipError(
-          'Não foi possível obter um arquivo .zip válido do servidor neste momento.'
-        );
-        return;
-      }
-      const blob = new Blob([validBytes], { type: 'application/zip' });
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = 'RoletaVision-Edge-Extension.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-    } finally {
-      setDownloadingEdgeZip(false);
-    }
-  };
+
 
   const handleDownloadBackupJson = () => {
     const payload = createBackupPayload(rounds);
@@ -930,24 +854,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
               <span>Carregar Print (Resultados)</span>
             </button>
 
-            {onToggleEdgePanel && (
-              <button
-                type="button"
-                onClick={() => onToggleEdgePanel(!showEdgePanel)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  showEdgePanel
-                    ? 'border-blue-400 bg-blue-600 text-white'
-                    : edgeBridgeInfo?.extensionActive
-                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                    : 'border-slate-700 bg-[#0B0F17] text-slate-200 hover:bg-slate-800'
-                }`}
-              >
-                <Puzzle className="h-3.5 w-3.5" />
-                <span>
-                  {edgeBridgeInfo?.extensionActive ? 'Edge Ativa' : 'Extensão Edge'}
-                </span>
-              </button>
-            )}
+
 
             <button
               type="button"
@@ -1279,215 +1186,7 @@ export const BacBoDashboard: React.FC<BacBoDashboardProps> = ({
         </section>
       )}
 
-      {/* PAINEL DA EXTENSÃO MICROSOFT EDGE (KWANZABET AO VIVO) */}
-      {showEdgePanel && onToggleEdgePanel && (
-        <section className="rounded-xl border border-blue-500/40 bg-[#131924] p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
-                <span>Microsoft Edge (Manifest V3)</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    edgeBridgeInfo?.extensionActive
-                      ? 'text-emerald-400 font-semibold'
-                      : edgeBridgeInfo?.extensionInstalled
-                      ? 'text-blue-300 font-semibold'
-                      : 'text-amber-300'
-                  }
-                >
-                  {edgeBridgeInfo?.extensionActive
-                    ? 'Conectada à mesa Kwanzabet'
-                    : edgeBridgeInfo?.extensionInstalled
-                    ? 'Extensão detetada neste navegador'
-                    : 'Aguardando extensão Edge'}
-                </span>
-              </div>
-              <h2 className="text-base font-semibold text-slate-100 mt-0.5">
-                Leitura Automática e Manual na Kwanza Bet via Extensão Edge
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Os 3 leitores posicionáveis e o painel flutuante recolhem os dados e enviam para este motor sem alterar estratégias ou cálculos.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={downloadingEdgeZip}
-                onClick={() => void handleDownloadEdgeZip()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>
-                  {downloadingEdgeZip ? 'Empacotando .zip...' : 'Baixar Extensão Edge (.zip)'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleEdgePanel(false)}
-                className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-200">Pareamento &amp; Modo de Recepção</span>
-                {onToggleEdgeAutoIntake && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleEdgeAutoIntake(!edgeBridgeInfo?.autoIntake)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                      edgeBridgeInfo?.autoIntake
-                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                        : 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                    }`}
-                  >
-                    {edgeBridgeInfo?.autoIntake ? 'Recepção: Automática' : 'Recepção: Apenas Manual'}
-                  </button>
-                )}
-              </div>
-
-              <div className="space-y-1.5 font-mono text-[11px] text-slate-300">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">URL da Aplicação:</span>
-                  <span className="truncate">{typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Código da Ponte:</span>
-                  <span className="text-amber-300 truncate max-w-[200px]">
-                    {edgeBridgeInfo?.token ?? 'Indisponível em modo offline'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {onPairEdgeExtension && (
-                  <button
-                    type="button"
-                    onClick={onPairEdgeExtension}
-                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 cursor-pointer"
-                  >
-                    Parear Extensão Agora
-                  </button>
-                )}
-                {edgeBridgeInfo?.token && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(edgeBridgeInfo.token || '');
-                      setCopiedEdgeToken(true);
-                      window.setTimeout(() => setCopiedEdgeToken(false), 1800);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
-                  >
-                    {copiedEdgeToken ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedEdgeToken ? 'Código Copiado' : 'Copiar Código'}</span>
-                  </button>
-                )}
-                {onCorrectLastRound && rounds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEdgeCorrectOpen((v) => !v);
-                      setEdgeCorrMsg(null);
-                    }}
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
-                  >
-                    Corrigir Última Jogada
-                  </button>
-                )}
-              </div>
-
-              {edgeZipError && (
-                <div className="text-[11px] text-red-400">{edgeZipError}</div>
-              )}
-              {edgeBridgeInfo?.pairMessage && (
-                <div className="text-[11px] text-emerald-300">{edgeBridgeInfo.pairMessage}</div>
-              )}
-              {edgeBridgeInfo?.lastEventSummary && (
-                <div className="text-[11px] text-blue-300 font-mono">
-                  Última sincronização: {edgeBridgeInfo.lastEventSummary}
-                </div>
-              )}
-
-              {edgeCorrectOpen && rounds.length > 0 && onCorrectLastRound && (
-                <div className="border-t border-slate-800 pt-3 space-y-2">
-                  <div className="text-[11px] text-slate-300">
-                    Corrigir Jogada #{rounds[rounds.length - 1].roundNumber} (o registo original fica preservado em auditoria):
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="number"
-                      min={2}
-                      max={12}
-                      value={edgeCorrP}
-                      onChange={(e) => setEdgeCorrP(e.target.value)}
-                      placeholder="Jogador (2-12)"
-                      className="w-28 rounded border border-slate-700 bg-[#131924] px-2 py-1 font-mono text-xs text-slate-100"
-                    />
-                    <input
-                      type="number"
-                      min={2}
-                      max={12}
-                      value={edgeCorrB}
-                      onChange={(e) => setEdgeCorrB(e.target.value)}
-                      placeholder="Banca (2-12)"
-                      className="w-28 rounded border border-slate-700 bg-[#131924] px-2 py-1 font-mono text-xs text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const pv = Number(edgeCorrP);
-                        const bv = Number(edgeCorrB);
-                        if (!Number.isInteger(pv) || !Number.isInteger(bv) || pv < 2 || pv > 12 || bv < 2 || bv > 12) {
-                          setEdgeCorrMsg('Informe valores inteiros entre 2 e 12 para Jogador e Banca.');
-                          return;
-                        }
-                        const res = onCorrectLastRound({
-                          playerTotal: pv,
-                          bankerTotal: bv,
-                          note: 'Correção manual no painel da aplicação',
-                        });
-                        setEdgeCorrMsg(res.valid ? `Corrigida para ${pv}×${bv} (original guardado).` : res.reason ?? 'Erro');
-                        if (res.valid) {
-                          setEdgeCorrP('');
-                          setEdgeCorrB('');
-                        }
-                      }}
-                      className="rounded bg-amber-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
-                    >
-                      Aplicar Placar
-                    </button>
-                  </div>
-                  {edgeCorrMsg && <div className="text-[11px] text-amber-300">{edgeCorrMsg}</div>}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-2 text-slate-300 leading-relaxed">
-              <div className="font-semibold text-slate-100">Como instalar e usar no Microsoft Edge</div>
-              <ol className="space-y-1.5 text-[11px] list-decimal pl-4">
-                <li>
-                  Clique em <strong className="text-slate-100">Baixar Extensão Edge (.zip)</strong> acima e extraia a pasta no computador (ou use a pasta <span className="font-mono text-amber-300">edge-extension/</span> do projeto).
-                </li>
-                <li>
-                  No Microsoft Edge, abra <span className="font-mono text-blue-300">edge://extensions</span>, ative o <strong className="text-slate-100">Modo de programador</strong> e clique em <strong className="text-slate-100">Carregar sem pacote</strong> selecionando a pasta extraída.
-                </li>
-                <li>
-                  Mantenha esta aba aberta e clique em <strong className="text-slate-100">Parear Extensão Agora</strong> (ou cole a URL e o Código no ícone da extensão no Edge).
-                </li>
-                <li>
-                  Abra o <strong className="text-slate-100">Bac Bo Ao Vivo</strong> na Kwanza Bet: posicione o <strong className="text-amber-300">Leitor Único do Resultado</strong> sobre o placar Jogador | Banca, clique em <strong className="text-slate-100">Travar</strong> para apostar livremente, e use <strong className="text-emerald-300">Print Histórico</strong> na extensão para carregar as bolas anteriores.
-                </li>
-              </ol>
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* SECÇÃO PRINCIPAL: MESA AO VIVO */}
       {activeTab === 'live' && (
