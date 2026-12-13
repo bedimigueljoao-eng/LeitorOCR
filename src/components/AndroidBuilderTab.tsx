@@ -57,6 +57,22 @@ export const AndroidBuilderTab: React.FC<AndroidBuilderTabProps> = ({
             <span className="font-mono text-slate-200">.github/workflows/build-apk.yml</span>.
           </p>
 
+          <div className="mt-5 p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-bold text-emerald-300">APK Android Pronto para Compilação no GitHub</div>
+              <div className="text-xs text-slate-300 mt-0.5">Baixe o instalador oficial diretamente pelo seu telemóvel Android.</div>
+            </div>
+            <a
+              href="https://github.com/settings/repositories"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-3 text-sm transition-colors shadow-lg shadow-emerald-900/30 whitespace-nowrap cursor-pointer"
+            >
+              <Smartphone className="h-4 w-4" />
+              <span>DESCARREGAR PARA ANDROID</span>
+            </a>
+          </div>
+
           <div className="mt-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-200">
               Como baixar o APK ou o código no GitHub
