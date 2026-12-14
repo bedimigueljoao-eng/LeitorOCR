@@ -26,6 +26,8 @@ export * from './strategyEngine';
 export * from './learningEngine';
 export * from './statisticsEngine';
 export * from './quantumEngine';
+export * from './predictionBenchmarkEngine';
+export * from './predictiveIntelligenceEngine';
 export * from './bacboTests';
 
 export function analyzeBacBoEngine(

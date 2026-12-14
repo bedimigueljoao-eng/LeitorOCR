@@ -19,6 +19,14 @@ import {
   buildBigRoad,
   buildBigRoadGridCells,
   buildDerivedRoadGridCells,
+  runPredictionBenchmark,
+  runStrategyTournament,
+  runProfitabilityMonteCarlo,
+  calculatePayoutMathAudit,
+  calculateCalibrationMetrics,
+  evaluateEnsembleAndDegradation,
+  createProspectivePrediction,
+  evaluateProspectivePrediction,
 } from './index';
 import {
   buildPreSessionBacBoRounds,
@@ -1302,6 +1310,70 @@ export function runAllBacBoTests(): BacBoTestReport {
   } catch (e) {
     cases.push({
       name: 'Motor Quântico de Ressonância & Aposta Recorrente (Sem Martingale)',
+      passed: false,
+      details: String(e),
+    });
+  }
+
+  // 33. Phase 2: Prediction Benchmark, Tournament, Monte Carlo & Payout Audit
+  try {
+    const p2Rounds = makeRoundsFromSeq(
+      ['P', 'B', 'P', 'P', 'B', 'T', 'P', 'B', 'P', 'P', 'B', 'P', 'B', 'P', 'T', 'P', 'B', 'P', 'P', 'B']
+    );
+    const benchmark = runPredictionBenchmark(p2Rounds);
+    const tournament = runStrategyTournament(p2Rounds);
+    const monteCarlo = runProfitabilityMonteCarlo(p2Rounds, 1000, 100);
+    const payoutAudit = calculatePayoutMathAudit();
+
+    const ok =
+      benchmark.models.length >= 10 &&
+      Boolean(benchmark.bestModelId) &&
+      tournament.strategies.length === 6 &&
+      Boolean(tournament.championStrategyId) &&
+      monteCarlo.runs === 100 &&
+      payoutAudit.items.length === 5;
+
+    cases.push({
+      name: 'Phase 2: Benchmark, Torneio, Monte Carlo & Auditoria',
+      passed: ok,
+      details: ok
+        ? `Benchmark avaliou ${benchmark.models.length} modelos (líder: ${benchmark.bestModelId}), Torneio coroou ${tournament.championStrategyId}, Monte Carlo (100 runs) testou banca e auditoria validou 5 opções de aposta.`
+        : `Falha Phase 2: bench=${benchmark.models.length}, tour=${tournament.strategies.length}, mc=${monteCarlo.runs}, pay=${payoutAudit.items.length}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Phase 2: Benchmark, Torneio, Monte Carlo & Auditoria',
+      passed: false,
+      details: String(e),
+    });
+  }
+
+  // 34. Phase 3: Predictive Calibration, Prospective Tracker & Degradation Detector
+  try {
+    const p3Rounds = makeRoundsFromSeq(['P', 'B', 'P', 'P', 'B', 'T', 'P', 'B', 'P', 'P', 'B', 'P', 'B', 'P', 'T']);
+    const pred = createProspectivePrediction('sess_test_1', 16, p3Rounds);
+    const evaluatedPred = evaluateProspectivePrediction(pred, 'P');
+    const calib = calculateCalibrationMetrics([evaluatedPred]);
+    const degradationStatuses = evaluateEnsembleAndDegradation(p3Rounds);
+
+    const ok =
+      pred.sessionId === 'sess_test_1' &&
+      evaluatedPred.evaluated &&
+      evaluatedPred.hit === true &&
+      typeof evaluatedPred.brierScore === 'number' &&
+      calib.logLoss > 0 &&
+      degradationStatuses.length > 0;
+
+    cases.push({
+      name: 'Phase 3: Calibração, Tracker Prospectivo & Degradação',
+      passed: ok,
+      details: ok
+        ? `Tracker prospectivo avaliou acerto com Brier Score=${evaluatedPred.brierScore}, calibração calculada (Log Loss=${calib.logLoss}) e ${degradationStatuses.length} modelos auditados por degradação.`
+        : `Falha Phase 3: eval=${evaluatedPred.evaluated}, brier=${evaluatedPred.brierScore}, deg=${degradationStatuses.length}.`,
+    });
+  } catch (e) {
+    cases.push({
+      name: 'Phase 3: Calibração, Tracker Prospectivo & Degradação',
       passed: false,
       details: String(e),
     });

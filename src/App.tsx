@@ -957,11 +957,15 @@ export default function App() {
             </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
             {[
               { id: 'live', label: 'Mesa ao Vivo' },
-              { id: 'patterns', label: 'Padrões & Surf' },
-              { id: 'learning', label: 'Estratégias & IA' },
+              { id: 'dashboard', label: 'Dashboard' },
+              { id: 'models', label: 'Models & AI' },
+              { id: 'calibration', label: 'Calibration' },
+              { id: 'diagnostics', label: 'Diagnostics' },
+              { id: 'patterns', label: 'Padrões' },
+              { id: 'learning', label: 'Estratégias' },
               { id: 'android', label: 'App Android' },
             ].map((item) => (
               <button
@@ -1002,10 +1006,14 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex md:hidden border-t border-slate-800/80 px-2 overflow-x-auto">
+        <div className="flex lg:hidden border-t border-slate-800/80 px-2 overflow-x-auto">
           {[
             { id: 'live', label: 'Mesa' },
-            { id: 'patterns', label: 'Surf & Padrões' },
+            { id: 'dashboard', label: 'Dashboard' },
+            { id: 'models', label: 'Models' },
+            { id: 'calibration', label: 'Calibration' },
+            { id: 'diagnostics', label: 'Diagnostics' },
+            { id: 'patterns', label: 'Padrões' },
             { id: 'learning', label: 'IA' },
             { id: 'android', label: 'APK' },
           ].map((item) => (

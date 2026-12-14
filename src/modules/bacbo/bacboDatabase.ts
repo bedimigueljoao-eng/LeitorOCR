@@ -18,6 +18,53 @@ const IDB_NAME = 'RoletaVisionBacBoDB';
 const IDB_VERSION = 1;
 const IDB_STORE = 'rounds';
 
+const memoryStorageMap = new Map<string, string>();
+const safeLocalStorage = {
+  getItem(key: string): string | null {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        return window.localStorage.getItem(key);
+      }
+      if (typeof localStorage !== 'undefined') {
+        return localStorage.getItem(key);
+      }
+      return memoryStorageMap.get(key) ?? null;
+    } catch {
+      return memoryStorageMap.get(key) ?? null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.setItem(key, value);
+        return;
+      }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(key, value);
+        return;
+      }
+      memoryStorageMap.set(key, value);
+    } catch {
+      memoryStorageMap.set(key, value);
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.removeItem(key);
+        return;
+      }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(key);
+        return;
+      }
+      memoryStorageMap.delete(key);
+    } catch {
+      memoryStorageMap.delete(key);
+    }
+  },
+};
+
 export const DEFAULT_BANKROLL_CONFIG: BacBoBankrollConfig = {
   bancaInicial: 1000,
   bancaAtual: 1000,
@@ -114,7 +161,7 @@ export async function loadRoundsFromIndexedDb(): Promise<BacBoRoundRecord[] | nu
 
 export function loadRoundsSync(): BacBoRoundRecord[] {
   try {
-    const raw = localStorage.getItem(LS_KEY_ROUNDS);
+    const raw = safeLocalStorage.getItem(LS_KEY_ROUNDS);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -127,14 +174,14 @@ export function loadRoundsSync(): BacBoRoundRecord[] {
 export function saveRounds(rounds: BacBoRoundRecord[]): void {
   const ordered = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
   try {
-    localStorage.setItem(LS_KEY_ROUNDS, JSON.stringify(ordered));
-    localStorage.setItem(
+    safeLocalStorage.setItem(LS_KEY_ROUNDS, JSON.stringify(ordered));
+    safeLocalStorage.setItem(
       LS_KEY_META,
       JSON.stringify({ updatedAt: new Date().toISOString(), count: ordered.length })
     );
   } catch {
     try {
-      localStorage.setItem(LS_KEY_ROUNDS, JSON.stringify(ordered.slice(-2500)));
+      safeLocalStorage.setItem(LS_KEY_ROUNDS, JSON.stringify(ordered.slice(-2500)));
     } catch {
       // ignore
     }
@@ -144,8 +191,8 @@ export function saveRounds(rounds: BacBoRoundRecord[]): void {
 
 export function clearAllRounds(): void {
   try {
-    localStorage.removeItem(LS_KEY_ROUNDS);
-    localStorage.removeItem(LS_KEY_META);
+    safeLocalStorage.removeItem(LS_KEY_ROUNDS);
+    safeLocalStorage.removeItem(LS_KEY_META);
   } catch {
     // ignore
   }
@@ -167,7 +214,7 @@ export function createEmptyPersistentMemory(): BacBoPersistentMemory {
 
 export function loadPersistentMemorySync(): BacBoPersistentMemory {
   try {
-    const raw = localStorage.getItem(LS_KEY_PERSISTENT_MEMORY);
+    const raw = safeLocalStorage.getItem(LS_KEY_PERSISTENT_MEMORY);
     if (!raw) return createEmptyPersistentMemory();
     const parsed = JSON.parse(raw) as Partial<BacBoPersistentMemory>;
     if (!parsed || typeof parsed !== 'object') return createEmptyPersistentMemory();
@@ -196,7 +243,7 @@ export function loadPersistentMemorySync(): BacBoPersistentMemory {
 
 export function savePersistentMemory(memory: BacBoPersistentMemory): void {
   try {
-    localStorage.setItem(LS_KEY_PERSISTENT_MEMORY, JSON.stringify(memory));
+    safeLocalStorage.setItem(LS_KEY_PERSISTENT_MEMORY, JSON.stringify(memory));
   } catch {
     // ignore storage quota errors
   }
@@ -328,7 +375,7 @@ export function incrementPersistentSessionCount(
 
 export function loadBankrollConfigSync(): BacBoBankrollConfig {
   try {
-    const raw = localStorage.getItem(LS_KEY_BANKROLL_CFG);
+    const raw = safeLocalStorage.getItem(LS_KEY_BANKROLL_CFG);
     if (!raw) return DEFAULT_BANKROLL_CONFIG;
     const parsed = JSON.parse(raw) as Partial<BacBoBankrollConfig>;
     return {
@@ -380,7 +427,7 @@ export function loadBankrollConfigSync(): BacBoBankrollConfig {
 
 export function saveBankrollConfig(cfg: BacBoBankrollConfig): void {
   try {
-    localStorage.setItem(LS_KEY_BANKROLL_CFG, JSON.stringify(cfg));
+    safeLocalStorage.setItem(LS_KEY_BANKROLL_CFG, JSON.stringify(cfg));
   } catch {
     // ignore
   }
